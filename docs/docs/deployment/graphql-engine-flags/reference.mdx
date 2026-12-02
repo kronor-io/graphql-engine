@@ -1601,7 +1601,8 @@ disabled. **This can be a potential security flaw!** This configuration is only 
 Sets a list of variable names to be masked in logs. Wherever one of these names appears as a key, at any depth, its
 value is replaced with `"[MASKED]"` in:
 
-- `query-log`: the GraphQL request variables and the generated SQL's prepared arguments.
+- `query-log`: the GraphQL request variables. The generated SQL's prepared arguments are positional and carry no names;
+  see [Prepared argument values in query logs](#prepared-argument-values-in-query-logs).
 - `http-log`: the request payload attached to the log, which is only present when `query-log` is enabled or
   `HASURA_GRAPHQL_HTTP_LOG_QUERY_ONLY_ON_ERROR` is set and the request fails. Every key of the payload is matched, not
   only the keys under `variables`.
@@ -1616,5 +1617,20 @@ cannot be parsed as JSON is logged as is.
 | **Env var**         | `HASURA_GRAPHQL_LOG_MASKED_VARIABLES` |
 | **Accepted values** | String (Comma-separated list)         |
 | **Supported in**    | CE, Enterprise Edition                |
+
+### Prepared argument values in query logs
+
+Whether `query-log` includes the values of the generated SQL's prepared arguments. When `false`, each value is replaced
+with `"[MASKED]"`, keeping its position, e.g. `"prepared_arguments": [[2, "[MASKED]"]]`. The arguments are positional,
+so [masked request variables](#masked-request-variables-in-logs) cannot match them by name: a value used in a `where`
+filter or an insert is logged here even when the variable it came from is masked.
+
+|                     |                                         |
+| ------------------- | --------------------------------------- |
+| **Flag**            | `--log-prepared-arguments <true/false>` |
+| **Env var**         | `HASURA_GRAPHQL_LOG_PREPARED_ARGUMENTS` |
+| **Accepted values** | Boolean                                 |
+| **Default**         | `true`                                  |
+| **Supported in**    | CE, Enterprise Edition                  |
 
 </div>
