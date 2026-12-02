@@ -90,6 +90,7 @@ module Hasura.Server.Init.Arg.Command.Serve
     webSocketMessageRateLimitOption,
     webSocketMessageRateLimitWindowOption,
     logMaskedVariablesOption,
+    logPreparedArgumentsOption,
     enableRelayOption,
     remoteSchemaHealingIntervalOption,
 
@@ -209,6 +210,7 @@ serveCommandParser =
     <*> parseWebSocketMessageRateLimit
     <*> parseWebSocketMessageRateLimitWindow
     <*> parseLogMaskedVariables
+    <*> parseLogPreparedArguments
     <*> parseEnableRelay
     <*> parseRemoteSchemaHealingInterval
 
@@ -1747,6 +1749,25 @@ logMaskedVariablesOption =
           <> "replaced with \"[MASKED]\" in query-log output."
     }
 
+parseLogPreparedArguments :: Opt.Parser (Maybe Server.Logging.LogPreparedArguments)
+parseLogPreparedArguments =
+  Opt.optional
+    $ Opt.option
+      (Opt.eitherReader Env.fromEnv)
+      ( Opt.long "log-prepared-arguments"
+          <> Opt.help (Config._helpMessage logPreparedArgumentsOption)
+      )
+
+logPreparedArgumentsOption :: Config.Option Server.Logging.LogPreparedArguments
+logPreparedArgumentsOption =
+  Config.Option
+    { Config._default = Server.Logging.LogPreparedArgumentsEnabled,
+      Config._envVar = "HASURA_GRAPHQL_LOG_PREPARED_ARGUMENTS",
+      Config._helpMessage =
+        "Include the values of the generated SQL's prepared arguments in query-log "
+          <> "(default: true). When false, each value is replaced with \"[MASKED]\"."
+    }
+
 parseRemoteSchemaHealingInterval :: Opt.Parser (Maybe Config.OptionalInterval)
 parseRemoteSchemaHealingInterval =
   Opt.optional
@@ -1892,6 +1913,7 @@ serveCmdFooter =
         Config.optionPP webSocketMessageRateLimitOption,
         Config.optionPP webSocketMessageRateLimitWindowOption,
         Config.optionPP logMaskedVariablesOption,
+        Config.optionPP logPreparedArgumentsOption,
         Config.optionPP enableRelayOption,
         Config.optionPP remoteSchemaHealingIntervalOption
       ]

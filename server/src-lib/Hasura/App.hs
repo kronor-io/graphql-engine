@@ -107,7 +107,7 @@ import Hasura.GraphQL.Execute.Action.Subscription
 import Hasura.GraphQL.Execute.Subscription.Poll qualified as ES
 import Hasura.GraphQL.Execute.Subscription.State qualified as ES
 import Hasura.GraphQL.Logging (MonadExecutionLog (..), MonadQueryLog (..))
-import Hasura.GraphQL.Logging.QueryLog (maskQueryLog)
+import Hasura.GraphQL.Logging.QueryLog (maskPreparedArguments, maskQueryLog)
 import Hasura.GraphQL.Transport.HTTP
   ( CacheResult (..),
     MonadExecuteQuery (..),
@@ -522,6 +522,7 @@ initialiseAppEnv env BasicConnectionInfo {..} serveOptions@ServeOptions {..} liv
               soEnableMetadataQueryLogging
               soHttpLogQueryOnlyOnError
               soLogMaskedVariables
+              soLogPreparedArguments
               soTriggersErrorLogLevelStatus
               soRedactEventTriggerLogs
               soRedactScheduledTriggerLogs
@@ -842,8 +843,11 @@ instance MonadGQLApiHandler AppM where
 
 instance MonadQueryLog AppM where
   logQueryLog logger ql = do
-    maskedKeys <- asks (_lsLogMaskedVariables . appEnvLoggingSettings)
-    unLoggerTracing logger (maskQueryLog maskedKeys ql)
+    loggingSettings <- asks appEnvLoggingSettings
+    let maskArguments = case _lsLogPreparedArguments loggingSettings of
+          LogPreparedArgumentsEnabled -> id
+          LogPreparedArgumentsDisabled -> maskPreparedArguments
+    unLoggerTracing logger (maskArguments (maskQueryLog (_lsLogMaskedVariables loggingSettings) ql))
 
 instance MonadExecutionLog AppM where
   logExecutionLog logger = unLoggerTracing logger

@@ -3,8 +3,8 @@ module Hasura.Server.LoggingSpec
   )
 where
 
-import Data.Aeson qualified as J
 import Control.Lens (toListOf)
+import Data.Aeson qualified as J
 import Data.Aeson.Lens (key, values)
 import Data.Aeson.QQ.Simple (aesonQQ)
 import Data.HashSet qualified as HashSet
@@ -117,6 +117,7 @@ settings maskedKeys =
       _lsMetadataQueryLoggingMode = MetadataQueryLoggingDisabled,
       _lsHttpLogQueryOnlyOnError = HttpLogQueryOnlyOnErrorDisabled,
       _lsLogMaskedVariables = maskedKeys,
+      _lsLogPreparedArguments = LogPreparedArgumentsEnabled,
       _lsTriggersErrorLogLevelStatus = TriggersErrorLogLevelDisabled,
       _lsRedactEventTriggerLogs = RedactEventTriggerLogsDisabled,
       _lsRedactScheduledTriggerLogs = RedactScheduledTriggerLogsDisabled,
