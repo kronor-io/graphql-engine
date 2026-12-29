@@ -1,8 +1,13 @@
 import set from 'lodash/set';
-import { useCallback, useState, createContext } from 'react';
+import { useCallback, useMemo, useState, createContext } from 'react';
 import { Permissions, RowPermissionsState } from './types';
-import { updateKey } from './utils/helpers';
-import cloneDeep from 'lodash/cloneDeep';
+import {
+  clonePermissionsState,
+  getUnfinishedGroupPaths,
+  restoreUnfinishedGroups,
+  removeEmptyClause,
+  updateKey,
+} from './utils/helpers';
 
 export const rowPermissionsContext = createContext<RowPermissionsState>({
   comparators: {},
@@ -12,6 +17,9 @@ export const rowPermissionsContext = createContext<RowPermissionsState>({
     /* noop */
   },
   setKey: () => {
+    /* noop */
+  },
+  removeEmptyClause: () => {
     /* noop */
   },
   setPermissions: () => {
@@ -25,8 +33,11 @@ export const RowPermissionsProvider = ({
   permissions,
   comparators,
   onPermissionsChange,
+  onUnfinishedGroupsChange,
+  unfinishedGroupPaths = [],
   loadRelationships,
   isLoading,
+  isFetchingRelatedTables,
 }: Pick<
   RowPermissionsState,
   | 'permissions'
@@ -34,17 +45,32 @@ export const RowPermissionsProvider = ({
   | 'comparators'
   | 'loadRelationships'
   | 'isLoading'
+  | 'isFetchingRelatedTables'
 > & {
   children?: React.ReactNode | undefined;
   onPermissionsChange?: (permissions: Permissions) => void;
+  onUnfinishedGroupsChange?: (paths: string[][]) => void;
+  unfinishedGroupPaths?: string[][];
 }) => {
   const [permissionsState, setPermissionsState] = useState<
     Pick<RowPermissionsState, 'permissions' | 'operators'>
-  >({ operators, permissions });
+  >(() => ({
+    operators,
+    permissions: restoreUnfinishedGroups(permissions, unfinishedGroupPaths),
+  }));
   const stringifiedPermissions = JSON.stringify(permissionsState.permissions);
   const stringifiedServerPermissionsValue = JSON.stringify(permissions);
   const [prevServerPermissions, setPrevServerPermissions] = useState(
     stringifiedServerPermissionsValue,
+  );
+
+  const publish = useCallback(
+    (state: typeof permissionsState) => {
+      setPermissionsState(state);
+      onPermissionsChange?.(state.permissions);
+      onUnfinishedGroupsChange?.(getUnfinishedGroupPaths(state.permissions));
+    },
+    [onPermissionsChange, onUnfinishedGroupsChange],
   );
 
   const setValue = useCallback<RowPermissionsState['setValue']>(
@@ -52,12 +78,11 @@ export const RowPermissionsProvider = ({
       // Clone deep so we don't run into issues with immutability
       // The issue happens when cloning with spread operator, after submitting and getting an error
       // Using cloneDeep we don't run into this issue
-      const clone = cloneDeep(permissionsState);
+      const clone = clonePermissionsState(permissionsState);
       const newPermissions = set(clone, ['permissions', ...path], value);
-      setPermissionsState(newPermissions);
-      onPermissionsChange?.(newPermissions.permissions);
+      publish(newPermissions);
     },
-    [permissionsState, setPermissionsState, onPermissionsChange],
+    [permissionsState, publish],
   );
   const setKey = useCallback<RowPermissionsState['setKey']>(
     ({ key, path, type }) => {
@@ -67,19 +92,21 @@ export const RowPermissionsProvider = ({
         keyPath: path,
         type,
       });
-      setPermissionsState(newPermissions);
-      onPermissionsChange?.(newPermissions.permissions);
+      publish(newPermissions);
     },
-    [permissionsState, setPermissionsState, onPermissionsChange],
+    [permissionsState, publish],
   );
 
   const setPermissions = useCallback<RowPermissionsState['setPermissions']>(
     (permissions) => {
-      setPermissionsState({ ...permissionsState, permissions });
-      // Set outside permissions when internals change
-      onPermissionsChange?.(permissions);
+      publish({ ...permissionsState, permissions });
     },
-    [permissionsState, setPermissionsState, onPermissionsChange],
+    [permissionsState, publish],
+  );
+
+  const removeClause = useCallback<RowPermissionsState['removeEmptyClause']>(
+    (path, index) => publish(removeEmptyClause(permissionsState, path, index)),
+    [permissionsState, publish],
   );
 
   // Set internal state when outside permissions change.
@@ -90,21 +117,41 @@ export const RowPermissionsProvider = ({
   if (stringifiedServerPermissionsValue !== prevServerPermissions) {
     setPrevServerPermissions(stringifiedServerPermissionsValue);
     if (stringifiedServerPermissionsValue !== stringifiedPermissions) {
-      setPermissionsState((prev) => ({ ...prev, permissions }));
+      setPermissionsState((prev) => ({
+        ...prev,
+        permissions: restoreUnfinishedGroups(permissions, unfinishedGroupPaths),
+      }));
     }
   }
+
+  // every entry of the builder reads this context
+  const value = useMemo(
+    () => ({
+      ...permissionsState,
+      setValue,
+      setKey,
+      setPermissions,
+      removeEmptyClause: removeClause,
+      comparators,
+      loadRelationships,
+      isLoading,
+      isFetchingRelatedTables,
+    }),
+    [
+      permissionsState,
+      setValue,
+      setKey,
+      setPermissions,
+      removeClause,
+      comparators,
+      loadRelationships,
+      isLoading,
+      isFetchingRelatedTables,
+    ],
+  );
+
   return (
-    <rowPermissionsContext.Provider
-      value={{
-        ...permissionsState,
-        setValue,
-        setKey,
-        setPermissions,
-        comparators,
-        loadRelationships,
-        isLoading,
-      }}
-    >
+    <rowPermissionsContext.Provider value={value}>
       {children}
     </rowPermissionsContext.Provider>
   );

@@ -6,7 +6,7 @@ import { InconsistentSourceDetails } from './InconsistentSourceDetails';
 import { InconsistentObject } from '@hasura/shared/types';
 import { findInconsistentSource } from '@hasura/metadata/helpers';
 
-export const DisplayDetails = ({
+const DisplayDetails = ({
   details,
   isSupported,
 }: {
@@ -37,23 +37,25 @@ export const DisplayDetails = ({
           {version}
         </div>
 
-        <Flex
-          align="center"
-          gap="2"
-          onClick={() => setIsExpanded(!isExpanded)}
-          className="cursor-pointer font-semibold"
-        >
-          {isExpanded ? (
-            <>
-              <FaAngleUp />
-              Less
-            </>
-          ) : (
-            <>
-              <FaAngleDown />
-              More
-            </>
-          )}
+        <Flex asChild align="center" gap="1" className="shrink-0 ml-2">
+          <button
+            type="button"
+            onClick={() => setIsExpanded(!isExpanded)}
+            className="cursor-pointer font-semibold bg-transparent border-0 p-0 text-inherit"
+            aria-expanded={isExpanded}
+          >
+            {isExpanded ? (
+              <>
+                <FaAngleUp />
+                Less
+              </>
+            ) : (
+              <>
+                <FaAngleDown />
+                More
+              </>
+            )}
+          </button>
         </Flex>
       </Flex>
     );

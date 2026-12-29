@@ -66,28 +66,28 @@ class AggregationPredicatesSchema (b :: BackendType) where
   -- | The fields of a table's boolean expression for aggregation predicates,
   -- in order.
   aggregationPredicateFields ::
-    forall r m n.
-    (MonadBuildSourceSchema b r m n) =>
+    forall r m.
+    (MonadBuildSourceSchema b r m) =>
     TableInfo b ->
-    SchemaT r m [AggregationPredicateField b n]
+    SchemaT r m [AggregationPredicateField b]
 
 -- Overlapping instance for backends that do not implement Aggregation Predicates.
 instance {-# OVERLAPPABLE #-} (AggregationPredicates b ~ Const Void) => AggregationPredicatesSchema (b :: BackendType) where
   aggregationPredicateFields ::
-    forall r m n.
-    (MonadBuildSourceSchema b r m n) =>
+    forall r m.
+    (MonadBuildSourceSchema b r m) =>
     TableInfo b ->
-    SchemaT r m [AggregationPredicateField b n]
+    SchemaT r m [AggregationPredicateField b]
   aggregationPredicateFields _ = pure []
 
 -- | A field of a boolean expression for aggregation predicates (e.g. over an
 -- array relationship).
-data AggregationPredicateField b n = AggregationPredicateField
+data AggregationPredicateField b = AggregationPredicateField
   { apfName :: G.Name,
     -- | The parser of the field's value, if the field exists. Lazy: it may be
     -- knot-tied, and whether the field exists is only known once its parser is
     -- built.
-    apfParser :: ~(Maybe (Parser 'Input n (AggregationPredicates b (UnpreparedValue b))))
+    apfParser :: ~(Maybe (Parser 'Input (AggregationPredicates b (UnpreparedValue b))))
   }
 
 {- Note [Sharing comparison expressions between roles]
@@ -108,10 +108,10 @@ would build, so the schema doesn't change.
 -- | The comparison expression of a column type: the one shared by all roles,
 -- or the role's own. See Note [Sharing comparison expressions between roles].
 sharedComparisonExps ::
-  forall b r m n.
-  (MonadBuildSchema b r m n) =>
+  forall b r m.
+  (MonadBuildSchema b r m) =>
   ColumnType b ->
-  SchemaT r m (Parser 'Input n [ComparisonExp b])
+  SchemaT r m (Parser 'Input [ComparisonExp b])
 sharedComparisonExps columnType = do
   sourceInfo :: SourceInfo b <- asks getter
   shared <- retrieve scSharedComparisons
@@ -125,23 +125,23 @@ sharedComparisonExps columnType = do
 -- Hasura.GraphQL.Schema.TableFields.
 --
 -- The parsers are lazy: they may be knot-tied.
-data BoolExpEntry b n
+data BoolExpEntry b
   = -- | a scalar column, with the comparison expression of its type, which
     -- the columns of that type share
-    BEColumn ~(Parser 'Input n [ComparisonExp b])
+    BEColumn ~(Parser 'Input [ComparisonExp b])
   | -- | a relationship, with its name, target, and the target's boolean
     -- expression
-    BERelationship G.Name (RelationshipTarget b) ~(Parser 'Input n (AnnBoolExp b (UnpreparedValue b)))
+    BERelationship G.Name (RelationshipTarget b) ~(Parser 'Input (AnnBoolExp b (UnpreparedValue b)))
   | -- | a computed field that returns a scalar, with its name and the
     -- comparison expression of the scalar's type
-    BEComputedScalar G.Name ~(Parser 'Input n [ComparisonExp b])
+    BEComputedScalar G.Name ~(Parser 'Input [ComparisonExp b])
   | -- | a computed field that returns rows of a table, with its name, the
     -- table, whose select permissions filter it, and the table's boolean
     -- expression
-    BEComputedTable G.Name (TableInfo b) ~(Parser 'Input n (AnnBoolExp b (UnpreparedValue b)))
+    BEComputedTable G.Name (TableInfo b) ~(Parser 'Input (AnnBoolExp b (UnpreparedValue b)))
   | -- | a nested object column, with its name and the boolean expression of
     -- its logical model
-    BENestedObject G.Name ~(Parser 'Input n (AnnBoolExp b (UnpreparedValue b)))
+    BENestedObject G.Name ~(Parser 'Input (AnnBoolExp b (UnpreparedValue b)))
 
 -- | The target of a relationship, whose select permissions filter it.
 data RelationshipTarget b
@@ -149,14 +149,14 @@ data RelationshipTarget b
   | TargetLogicalModel (LogicalModelInfo b)
 
 -- | The fields of a boolean expression after the fields of the table.
-data BoolExpTrailing b n
+data BoolExpTrailing b
   = BTOr
   | BTAnd
   | BTNot
-  | BTAggregationPredicates (AggregationPredicateField b n)
+  | BTAggregationPredicates (AggregationPredicateField b)
 
 -- | The connectives, which every boolean expression has.
-connectives :: [BoolExpTrailing b n]
+connectives :: [BoolExpTrailing b]
 connectives = [BTOr, BTAnd, BTNot]
 
 -- |
@@ -171,19 +171,19 @@ connectives = [BTOr, BTAnd, BTNot]
 -- The boolean expression of a table or logical model, from its fields. See
 -- Note [Data-driven table input objects] in Hasura.GraphQL.Schema.TableFields.
 boolExpObject ::
-  forall b r m n.
-  (MonadBuildSchema b r m n, AggregationPredicatesSchema b) =>
+  forall b r m.
+  (MonadBuildSchema b r m, AggregationPredicatesSchema b) =>
   G.Name ->
   G.Description ->
   FieldInfoMap (FieldInfo b) ->
   -- | whether a field can be part of the object
   (FieldInfo b -> Bool) ->
   Maybe (SelPermInfo b) ->
-  [AggregationPredicateField b n] ->
+  [AggregationPredicateField b] ->
   -- | the boolean expression itself, for the connectives; it is knot-tied, so
   -- it must not be forced here
-  Parser 'Input n (AnnBoolExp b (UnpreparedValue b)) ->
-  SchemaT r m (Parser 'Input n (AnnBoolExp b (UnpreparedValue b)))
+  Parser 'Input (AnnBoolExp b (UnpreparedValue b)) ->
+  SchemaT r m (Parser 'Input (AnnBoolExp b (UnpreparedValue b)))
 boolExpObject name description fieldInfoMap includeField selectPermissions aggregationPredicates recur = do
   roleName <- retrieve scRole
   -- Strict, so that nothing the entries were built from stays alive.
@@ -257,7 +257,7 @@ boolExpObject name description fieldInfoMap includeField selectPermissions aggre
                   }
         }
   where
-    connective :: G.Name -> Parser 'Input n a -> (a -> AnnBoolExp b (UnpreparedValue b)) -> TrailingField n (AnnBoolExp b (UnpreparedValue b))
+    connective :: G.Name -> Parser 'Input a -> (a -> AnnBoolExp b (UnpreparedValue b)) -> TrailingField (AnnBoolExp b (UnpreparedValue b))
     connective fieldName parser f =
       TrailingField
         { tfName = fieldName,
@@ -276,11 +276,11 @@ boolExpObject name description fieldInfoMap includeField selectPermissions aggre
 -- | The entry of a field of a table or logical model in its boolean
 -- expression, if it has one.
 boolExpEntry ::
-  forall b r m n.
-  (MonadBuildSchema b r m n, AggregationPredicatesSchema b) =>
+  forall b r m.
+  (MonadBuildSchema b r m, AggregationPredicatesSchema b) =>
   Maybe (SelPermInfo b) ->
   FieldInfo b ->
-  SchemaT r m (Maybe (Either (ColumnType b, BoolExpEntry b n) (BoolExpEntry b n)))
+  SchemaT r m (Maybe (Either (ColumnType b, BoolExpEntry b) (BoolExpEntry b)))
 boolExpEntry selectPermissions fieldInfo = runMaybeT do
   _ <- hoistMaybe selectPermissions
   fieldName <- hoistMaybe $ fieldInfoGraphQLName fieldInfo
@@ -326,12 +326,12 @@ boolExpEntry selectPermissions fieldInfo = runMaybeT do
 
 -- | Boolean expression for logical models
 logicalModelBoolExp ::
-  forall b r m n.
-  ( MonadBuildSchema b r m n,
+  forall b r m.
+  ( MonadBuildSchema b r m,
     AggregationPredicatesSchema b
   ) =>
   LogicalModelInfo b ->
-  SchemaT r m (Parser 'Input n (AnnBoolExp b (UnpreparedValue b)))
+  SchemaT r m (Parser 'Input (AnnBoolExp b (UnpreparedValue b)))
 logicalModelBoolExp logicalModel = do
   roleName <- retrieve scRole
   sourceInfo :: SourceInfo b <- asks getter
@@ -357,10 +357,10 @@ logicalModelBoolExp logicalModel = do
 --
 -- See Note [Data-driven table input objects] in Hasura.GraphQL.Schema.TableFields.
 tableBoolExp ::
-  forall b r m n.
-  (MonadBuildSchema b r m n, AggregationPredicatesSchema b) =>
+  forall b r m.
+  (MonadBuildSchema b r m, AggregationPredicatesSchema b) =>
   TableInfo b ->
-  SchemaT r m (Parser 'Input n (AnnBoolExp b (UnpreparedValue b)))
+  SchemaT r m (Parser 'Input (AnnBoolExp b (UnpreparedValue b)))
 tableBoolExp tableInfo = do
   roleName <- retrieve scRole
   let selectPermissions = tableSelectPermissions roleName tableInfo
@@ -456,7 +456,7 @@ been called at all.
 
 -- This is temporary, and should be removed as soon as possible.
 mkBoolOperator ::
-  (P.IsParse n, 'Input P.<: k) =>
+  ('Input P.<: k) =>
   -- | Naming convention for the field
   NamingCase ->
   -- | shall this be collapsed to True when null is given?
@@ -466,21 +466,21 @@ mkBoolOperator ::
   -- | optional description
   Maybe G.Description ->
   -- | parser for the underlying value
-  Parser k n a ->
-  InputFieldsParser n (Maybe a)
+  Parser k a ->
+  InputFieldsParser (Maybe a)
 mkBoolOperator tCase Options.DangerouslyCollapseBooleans name desc = fmap join . P.fieldOptional (applyFieldNameCaseIdentifier tCase name) desc . P.nullable
 mkBoolOperator tCase Options.Don'tDangerouslyCollapseBooleans name desc = P.fieldOptional (applyFieldNameCaseIdentifier tCase name) desc
 
 equalityOperators ::
-  (P.IsParse n, 'Input P.<: k) =>
+  ('Input P.<: k) =>
   NamingCase ->
   -- | shall this be collapsed to True when null is given?
   Options.DangerouslyCollapseBooleans ->
   -- | parser for one column value
-  Parser k n (UnpreparedValue b) ->
+  Parser k (UnpreparedValue b) ->
   -- | parser for a list of column values
-  Parser k n (UnpreparedValue b) ->
-  [InputFieldsParser n (Maybe (OpExpG b (UnpreparedValue b)))]
+  Parser k (UnpreparedValue b) ->
+  [InputFieldsParser (Maybe (OpExpG b (UnpreparedValue b)))]
 equalityOperators tCase collapseIfNull valueParser valueListParser =
   [ mkBoolOperator tCase collapseIfNull (C.fromAutogeneratedTuple $$(G.litGQLIdentifier ["_is", "null"])) Nothing $ bool ANISNOTNULL ANISNULL <$> P.boolean,
     mkBoolOperator tCase collapseIfNull (C.fromAutogeneratedName Name.__eq) Nothing $ AEQ NonNullableComparison <$> valueParser,
@@ -490,13 +490,13 @@ equalityOperators tCase collapseIfNull valueParser valueListParser =
   ]
 
 comparisonOperators ::
-  (P.IsParse n, 'Input P.<: k) =>
+  ('Input P.<: k) =>
   NamingCase ->
   -- | shall this be collapsed to True when null is given?
   Options.DangerouslyCollapseBooleans ->
   -- | parser for one column value
-  Parser k n (UnpreparedValue b) ->
-  [InputFieldsParser n (Maybe (OpExpG b (UnpreparedValue b)))]
+  Parser k (UnpreparedValue b) ->
+  [InputFieldsParser (Maybe (OpExpG b (UnpreparedValue b)))]
 comparisonOperators tCase collapseIfNull valueParser =
   [ mkBoolOperator tCase collapseIfNull (C.fromAutogeneratedName Name.__gt) Nothing $ AGT <$> valueParser,
     mkBoolOperator tCase collapseIfNull (C.fromAutogeneratedName Name.__lt) Nothing $ ALT <$> valueParser,

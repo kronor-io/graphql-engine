@@ -63,10 +63,10 @@ import Language.GraphQL.Draft.Syntax qualified as G
 --   - objects: the list of objects to insert into the table (see 'tableFieldsInput')
 --   - parser for backend-specific fields, e.g. upsert fields on_conflict or if_matched
 insertIntoTable ::
-  forall b r m n.
-  (MonadBuildSchema b r m n) =>
+  forall b r m.
+  (MonadBuildSchema b r m) =>
   (BackendTableSelectSchema b) =>
-  (TableInfo b -> SchemaT r m (InputFieldsParser n (BackendInsert b (IR.UnpreparedValue b)))) ->
+  (TableInfo b -> SchemaT r m (InputFieldsParser (BackendInsert b (IR.UnpreparedValue b)))) ->
   Scenario ->
   -- | qualified name of the table
   TableInfo b ->
@@ -74,7 +74,7 @@ insertIntoTable ::
   G.Name ->
   -- | field description, if any
   Maybe G.Description ->
-  SchemaT r m (Maybe (FieldParser n (IR.AnnotatedInsert b (IR.RemoteRelationshipField IR.UnpreparedValue) (IR.UnpreparedValue b))))
+  SchemaT r m (Maybe (FieldParser (IR.AnnotatedInsert b (IR.RemoteRelationshipField IR.UnpreparedValue) (IR.UnpreparedValue b))))
 insertIntoTable backendInsertAction scenario tableInfo fieldName description = runMaybeT $ do
   sourceInfo :: SourceInfo b <- asks getter
   roleName <- retrieve scRole
@@ -85,9 +85,7 @@ insertIntoTable backendInsertAction scenario tableInfo fieldName description = r
       tCase = _rscNamingConvention $ _siCustomization sourceInfo
   guard $ isMutable viIsInsertable viewInfo
   insertPerms <- hoistMaybe $ _permIns permissions
-  -- If we're in a frontend scenario, we should not include backend_only inserts
-  -- For more info see Note [Backend only permissions]
-  guard $ not $ scenario == Frontend && ipiBackendOnly insertPerms
+  guardBackendOnly scenario $ ipiBackendOnly insertPerms
   lift do
     let updatePerms = _permUpd permissions
     -- objects [{ ... }]
@@ -116,10 +114,10 @@ insertIntoTable backendInsertAction scenario tableInfo fieldName description = r
 -- field instead expects a single 'object'. Its selection set is also slightly
 -- different: it only allows selecting columns from the row being inserted.
 insertOneIntoTable ::
-  forall b r m n.
-  (MonadBuildSchema b r m n) =>
+  forall b r m.
+  (MonadBuildSchema b r m) =>
   (BackendTableSelectSchema b) =>
-  (TableInfo b -> SchemaT r m (InputFieldsParser n (BackendInsert b (IR.UnpreparedValue b)))) ->
+  (TableInfo b -> SchemaT r m (InputFieldsParser (BackendInsert b (IR.UnpreparedValue b)))) ->
   Scenario ->
   -- | table info
   TableInfo b ->
@@ -127,7 +125,7 @@ insertOneIntoTable ::
   G.Name ->
   -- | field description, if any
   Maybe G.Description ->
-  SchemaT r m (Maybe (FieldParser n (IR.AnnotatedInsert b (IR.RemoteRelationshipField IR.UnpreparedValue) (IR.UnpreparedValue b))))
+  SchemaT r m (Maybe (FieldParser (IR.AnnotatedInsert b (IR.RemoteRelationshipField IR.UnpreparedValue) (IR.UnpreparedValue b))))
 insertOneIntoTable backendInsertAction scenario tableInfo fieldName description = runMaybeT do
   sourceInfo :: SourceInfo b <- asks getter
   roleName <- retrieve scRole
@@ -138,9 +136,7 @@ insertOneIntoTable backendInsertAction scenario tableInfo fieldName description 
       tCase = _rscNamingConvention $ _siCustomization sourceInfo
   guard $ isMutable viIsInsertable viewInfo
   insertPerms <- hoistMaybe $ _permIns permissions
-  -- If we're in a frontend scenario, we should not include backend_only inserts
-  -- For more info see Note [Backend only permissions]
-  guard $ not $ scenario == Frontend && ipiBackendOnly insertPerms
+  guardBackendOnly scenario $ ipiBackendOnly insertPerms
   selectionParser <- MaybeT $ tableSelectionSet tableInfo
   lift do
     let updatePerms = _permUpd permissions
@@ -189,11 +185,11 @@ insertOneIntoTable backendInsertAction scenario tableInfo fieldName description 
 -- we should disallow generating the `insert_<table>` and the `insert_<table>_one`
 -- altogether.
 tableFieldsInput ::
-  forall b r m n.
-  (MonadBuildSchema b r m n) =>
+  forall b r m.
+  (MonadBuildSchema b r m) =>
   -- | qualified name of the table
   TableInfo b ->
-  SchemaT r m (Parser 'Input n (IR.AnnotatedInsertRow b (IR.UnpreparedValue b)))
+  SchemaT r m (Parser 'Input (IR.AnnotatedInsertRow b (IR.UnpreparedValue b)))
 tableFieldsInput tableInfo = do
   sourceInfo :: SourceInfo b <- asks getter
   let sourceName = _siName sourceInfo
@@ -245,7 +241,7 @@ tableFieldsInput tableInfo = do
     insertEntry ::
       Maybe (InsPermInfo b) ->
       FieldInfo b ->
-      SchemaT r m (Maybe (Either ((ColumnType b, Bool), InsertEntry b n) (InsertEntry b n)))
+      SchemaT r m (Maybe (Either ((ColumnType b, Bool), InsertEntry b) (InsertEntry b)))
     insertEntry insertPerms = \case
       FIComputedField _ -> pure Nothing
       FIRemoteRelationship _ -> pure Nothing
@@ -266,20 +262,20 @@ tableFieldsInput tableInfo = do
 -- | What parsing a field of a table insert input object needs beyond its
 -- 'FieldInfo'. See Note [Data-driven table input objects] in
 -- Hasura.GraphQL.Schema.TableFields.
-data InsertEntry b n
+data InsertEntry b
   = -- | a column: the parser of its value, which the columns of the same type
     -- and nullability share
-    InsertColumn (Parser 'Both n (IR.ValueWithOrigin (ColumnValue b)))
+    InsertColumn (Parser 'Both (IR.ValueWithOrigin (ColumnValue b)))
   | -- | a relationship: its name and field parser
-    InsertRelationship G.Name (InputFieldsParser n (Maybe (IR.AnnotatedInsertField b (IR.UnpreparedValue b))))
+    InsertRelationship G.Name (InputFieldsParser (Maybe (IR.AnnotatedInsertField b (IR.UnpreparedValue b))))
 
 mkDefaultRelationshipParser ::
-  forall b r m n.
-  (MonadBuildSchema b r m n) =>
-  (TableInfo b -> SchemaT r m (InputFieldsParser n (BackendInsert b (IR.UnpreparedValue b)))) ->
+  forall b r m.
+  (MonadBuildSchema b r m) =>
+  (TableInfo b -> SchemaT r m (InputFieldsParser (BackendInsert b (IR.UnpreparedValue b)))) ->
   XNestedInserts b ->
   RelInfo b ->
-  SchemaT r m (Maybe (InputFieldsParser n (Maybe (IR.AnnotatedInsertField b (IR.UnpreparedValue b)))))
+  SchemaT r m (Maybe (InputFieldsParser (Maybe (IR.AnnotatedInsertField b (IR.UnpreparedValue b)))))
 mkDefaultRelationshipParser backendInsertAction xNestedInserts relationshipInfo = runMaybeT do
   otherTableName <- case riTarget relationshipInfo of
     RelTargetNativeQuery _ ->
@@ -314,11 +310,11 @@ mkDefaultRelationshipParser backendInsertAction xNestedInserts relationshipInfo 
 -- the insertion object across an object relationship; it is co-recursive with
 -- 'tableFieldsInput'
 objectRelationshipInput ::
-  forall b r m n.
-  (MonadBuildSchema b r m n) =>
-  (TableInfo b -> SchemaT r m (InputFieldsParser n (BackendInsert b (IR.UnpreparedValue b)))) ->
+  forall b r m.
+  (MonadBuildSchema b r m) =>
+  (TableInfo b -> SchemaT r m (InputFieldsParser (BackendInsert b (IR.UnpreparedValue b)))) ->
   TableInfo b ->
-  SchemaT r m (Maybe (Parser 'Input n (IR.SingleObjectInsert b (IR.UnpreparedValue b))))
+  SchemaT r m (Maybe (Parser 'Input (IR.SingleObjectInsert b (IR.UnpreparedValue b))))
 objectRelationshipInput backendInsertAction tableInfo = runMaybeT $ do
   sourceInfo :: SourceInfo b <- asks getter
   roleName <- retrieve scRole
@@ -351,11 +347,11 @@ objectRelationshipInput backendInsertAction tableInfo = runMaybeT $ do
 -- the insertion object across an array relationship; it is co-recursive with
 -- 'tableFieldsInput'.
 arrayRelationshipInput ::
-  forall b r m n.
-  (MonadBuildSchema b r m n) =>
-  (TableInfo b -> SchemaT r m (InputFieldsParser n (BackendInsert b (IR.UnpreparedValue b)))) ->
+  forall b r m.
+  (MonadBuildSchema b r m) =>
+  (TableInfo b -> SchemaT r m (InputFieldsParser (BackendInsert b (IR.UnpreparedValue b)))) ->
   TableInfo b ->
-  SchemaT r m (Maybe (Parser 'Input n (IR.MultiObjectInsert b (IR.UnpreparedValue b))))
+  SchemaT r m (Maybe (Parser 'Input (IR.MultiObjectInsert b (IR.UnpreparedValue b))))
 arrayRelationshipInput backendInsertAction tableInfo = runMaybeT $ do
   sourceInfo :: SourceInfo b <- asks getter
   roleName <- retrieve scRole
@@ -416,8 +412,8 @@ mkInsertObject objects tableInfo backendInsert insertPerms updatePerms =
 -- | Construct a root field, normally called delete_tablename, that can be used
 -- to delete several rows from a DB table
 deleteFromTable ::
-  forall b r m n.
-  ( MonadBuildSchema b r m n,
+  forall b r m.
+  ( MonadBuildSchema b r m,
     AggregationPredicatesSchema b,
     BackendTableSelectSchema b
   ) =>
@@ -428,7 +424,7 @@ deleteFromTable ::
   G.Name ->
   -- | field description, if any
   Maybe G.Description ->
-  SchemaT r m (Maybe (FieldParser n (IR.AnnDelG b (IR.RemoteRelationshipField IR.UnpreparedValue) (IR.UnpreparedValue b))))
+  SchemaT r m (Maybe (FieldParser (IR.AnnDelG b (IR.RemoteRelationshipField IR.UnpreparedValue) (IR.UnpreparedValue b))))
 deleteFromTable scenario tableInfo fieldName description = runMaybeT $ do
   sourceInfo :: SourceInfo b <- asks getter
   roleName <- retrieve scRole
@@ -439,9 +435,7 @@ deleteFromTable scenario tableInfo fieldName description = runMaybeT $ do
       viewInfo = _tciViewInfo $ _tiCoreInfo tableInfo
   guard $ isMutable viIsInsertable viewInfo
   deletePerms <- hoistMaybe $ _permDel $ getRolePermInfo roleName tableInfo
-  -- If we're in a frontend scenario, we should not include backend_only deletes
-  -- For more info see Note [Backend only permissions]
-  guard $ not $ scenario == Frontend && dpiBackendOnly deletePerms
+  guardBackendOnly scenario $ dpiBackendOnly deletePerms
   lift do
     let whereName = Name._where
         whereDesc = "filter the rows which have to be deleted"
@@ -458,8 +452,8 @@ deleteFromTable scenario tableInfo fieldName description = runMaybeT $ do
 -- individual rows from a DB table, specified by primary key. Select permissions are required, as
 -- the user must be allowed to access all the primary keys of the table.
 deleteFromTableByPk ::
-  forall b r m n.
-  (MonadBuildSchema b r m n) =>
+  forall b r m.
+  (MonadBuildSchema b r m) =>
   (BackendTableSelectSchema b) =>
   Scenario ->
   -- | table info
@@ -468,7 +462,7 @@ deleteFromTableByPk ::
   G.Name ->
   -- | field description, if any
   Maybe G.Description ->
-  SchemaT r m (Maybe (FieldParser n (IR.AnnDelG b (IR.RemoteRelationshipField IR.UnpreparedValue) (IR.UnpreparedValue b))))
+  SchemaT r m (Maybe (FieldParser (IR.AnnDelG b (IR.RemoteRelationshipField IR.UnpreparedValue) (IR.UnpreparedValue b))))
 deleteFromTableByPk scenario tableInfo fieldName description = runMaybeT $ do
   sourceInfo :: SourceInfo b <- asks getter
   roleName <- retrieve scRole
@@ -481,9 +475,7 @@ deleteFromTableByPk scenario tableInfo fieldName description = runMaybeT $ do
   guard $ isMutable viIsInsertable viewInfo
   pkArgs <- MaybeT $ primaryKeysArguments tableInfo
   deletePerms <- hoistMaybe $ _permDel $ getRolePermInfo roleName tableInfo
-  -- If we're in a frontend scenario, we should not include backend_only deletes
-  -- For more info see Note [Backend only permissions]
-  guard $ not $ scenario == Frontend && dpiBackendOnly deletePerms
+  guardBackendOnly scenario $ dpiBackendOnly deletePerms
   selection <- MaybeT $ tableSelectionSet tableInfo
   pure
     $ P.setFieldParserOrigin (MOSourceObjId sourceName (AB.mkAnyBackend $ SMOTable @b tableName))
@@ -518,11 +510,11 @@ mkDeleteObject table columns deletePerms tCase isDeleteByPK (whereExp, mutationO
 -- | All mutations allow returning results, such as what the updated database
 -- rows look like. This parser allows a query to specify what data to fetch.
 mutationSelectionSet ::
-  forall b r m n.
-  (MonadBuildSchema b r m n) =>
+  forall b r m.
+  (MonadBuildSchema b r m) =>
   (BackendTableSelectSchema b) =>
   TableInfo b ->
-  SchemaT r m (Parser 'Output n (IR.MutFldsG b (IR.RemoteRelationshipField IR.UnpreparedValue) (IR.UnpreparedValue b)))
+  SchemaT r m (Parser 'Output (IR.MutFldsG b (IR.RemoteRelationshipField IR.UnpreparedValue) (IR.UnpreparedValue b)))
 mutationSelectionSet tableInfo = do
   sourceInfo :: SourceInfo b <- asks getter
   roleName <- retrieve scRole
@@ -560,10 +552,10 @@ mutationSelectionSet tableInfo = do
 -- the table or when the given permissions do not permit selecting from all the
 -- columns that make up the key.
 primaryKeysArguments ::
-  forall b r m n.
-  (MonadBuildSchema b r m n) =>
+  forall b r m.
+  (MonadBuildSchema b r m) =>
   TableInfo b ->
-  SchemaT r m (Maybe (InputFieldsParser n (AnnBoolExp b (IR.UnpreparedValue b))))
+  SchemaT r m (Maybe (InputFieldsParser (AnnBoolExp b (IR.UnpreparedValue b))))
 primaryKeysArguments tableInfo = runMaybeT $ do
   roleName <- retrieve scRole
   selectPerms <- hoistMaybe $ tableSelectPermissions roleName tableInfo

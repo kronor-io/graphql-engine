@@ -7,7 +7,7 @@
 import 'graphiql/setup-workers/webpack';
 import { useMemo, useState } from 'react';
 import { Flex } from '@radix-ui/themes';
-import { GraphiQL } from 'graphiql';
+import { GraphiQL, HISTORY_PLUGIN } from 'graphiql';
 import { FaCheckCircle, FaExclamationTriangle } from 'react-icons/fa';
 import GraphiQLErrorBoundary from './GraphiQLErrorBoundary';
 import { getGraphQLEndpoint, getGraphQLWebSocketEndpoint } from '../../utils';
@@ -17,7 +17,8 @@ import { createGraphiQLFetcher } from '@graphiql/toolkit';
 import { useGraphqlWsClient } from './graphiqlLifecycle';
 import { ExternalQuerySync } from './ExternalQuerySync';
 import { GraphiQLThemeSync } from './GraphiQLThemeSync';
-import { codeExplorer, explorer } from './plugins';
+import { GraphiQLFontSize } from './GraphiQLFontSize';
+import { explorer } from './plugins';
 import { GraphiQLPlugin } from '@graphiql/react';
 import {
   IconTooltip,
@@ -25,7 +26,7 @@ import {
   Tooltip,
   useOptionalAppearance,
 } from '@hasura/shared/ui';
-import { getCacheRequestWarning } from './utils';
+import { getCacheRequestWarning, isQueryOperation } from './utils';
 
 import './GraphiQL.css';
 
@@ -47,6 +48,8 @@ type ResponseMetrics = {
 };
 
 const MIN_LATENCY_FOR_CACHE = 5000;
+
+const GRAPHIQL_PLUGINS = [explorer, HISTORY_PLUGIN];
 
 const GraphiQLWrapper = ({
   mode,
@@ -101,22 +104,29 @@ const GraphiQLWrapper = ({
             : (await resp.clone().bytes()).length;
 
           const isResponseCached = resp.headers.has('Cache-Control');
-          // Derive "is this request cachable" from the query actually being
-          // sent (init.body is the serialized GraphQL request — the same editor
-          // document as the `query` prop) rather than closing over the `query`
-          // prop. This keeps the check correct without rebuilding the fetcher on
-          // every keystroke.
-          let requestQuery: string;
+          // Derive "is this request cachable" from the GraphQL document and
+          // operationName actually being sent (init.body is the serialized
+          // GraphQL request) rather than closing over the `query` prop. This
+          // keeps the check accurate for mutations, subscriptions, leading
+          // comments, and multi-operation documents without rebuilding the
+          // fetcher on every keystroke.
+          let requestQuery = '';
+          let operationName: string | null = null;
           try {
             const parsedBody = JSON.parse(init.body);
             requestQuery =
               typeof parsedBody?.query === 'string' ? parsedBody.query : '';
+            operationName =
+              typeof parsedBody?.operationName === 'string'
+                ? parsedBody.operationName
+                : null;
           } catch {
-            requestQuery = '';
+            // Keep default empty query when request body is not valid JSON.
           }
-          const trimmedQuery = requestQuery.trim();
-          const isRequestCachable =
-            trimmedQuery.startsWith('{') || trimmedQuery.startsWith('query ');
+          const isRequestCachable = isQueryOperation(
+            requestQuery,
+            operationName,
+          );
           const cacheWarning = getCacheRequestWarning(
             resp.headers.get('Warning'),
           );
@@ -143,9 +153,9 @@ const GraphiQLWrapper = ({
           Response Time
         </Text>
         <Text>{responseMetrics.responseTime} ms</Text>
-        {responseMetrics.responseTime > MIN_LATENCY_FOR_CACHE && (
-          <ResponseTimeWarning />
-        )}
+        {responseMetrics.responseTime > MIN_LATENCY_FOR_CACHE &&
+          responseMetrics.isRequestCachable &&
+          !responseMetrics.isResponseCached && <ResponseTimeWarning />}
         {responseMetrics.responseSize && (
           <>
             <Text weight="medium" size="1" className="uppercase">
@@ -195,13 +205,14 @@ const GraphiQLWrapper = ({
           initialQuery={query}
           onEditQuery={(q) => setQuery(q ?? '')}
           defaultTheme={appearance}
-          plugins={[codeExplorer, explorer]}
+          plugins={GRAPHIQL_PLUGINS}
           isHeadersEditorEnabled={false}
           visiblePlugin={visiblePlugin ?? undefined}
           onTogglePluginVisibility={setVisiblePlugin}
         >
           <ExternalQuerySync externalQuery={query} />
           <GraphiQLThemeSync />
+          <GraphiQLFontSize />
           <GraphiQL.Toolbar>
             {({ prettify }) => (
               <>

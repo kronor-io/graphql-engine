@@ -24,6 +24,7 @@ import Hasura.Prelude
 import Hasura.RQL.Types.ApiLimit (emptyApiLimit)
 import Hasura.RQL.Types.Common (emptyMetricsConfig)
 import Hasura.RQL.Types.CustomTypes (emptyCustomTypes)
+import Hasura.RQL.Types.GraphqlSchemaIntrospection (emptySetGraphqlIntrospectionOptions)
 import Hasura.RQL.Types.Metadata (Metadata, MetadataDefaults, metadataToDTO, overrideMetadataDefaults)
 import Hasura.RQL.Types.OpenTelemetry (emptyOpenTelemetryConfig)
 import Network.Types.Extended (emptyNetwork)
@@ -115,7 +116,7 @@ emptyMetadataV3 =
       metaV3ApiLimits = emptyApiLimit,
       metaV3MetricsConfig = emptyMetricsConfig,
       metaV3InheritedRoles = mempty,
-      metaV3GraphqlSchemaIntrospection = mempty,
+      metaV3GraphqlSchemaIntrospection = emptySetGraphqlIntrospectionOptions,
       metaV3Network = emptyNetwork,
       metaV3BackendConfigs = mempty,
       metaV3OpenTelemetryConfig = emptyOpenTelemetryConfig

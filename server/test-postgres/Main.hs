@@ -50,6 +50,7 @@ import System.Exit (exitFailure)
 import System.Metrics qualified as EKG
 import Test.Hasura.EventTriggerCleanupSuite qualified as EventTriggerCleanupSuite
 import Test.Hasura.Server.MigrateSuite qualified as MigrateSuite
+import Test.Hasura.Server.SourceCatalogSuite qualified as SourceCatalogSuite
 import Test.Hasura.StreamingSubscriptionSuite qualified as StreamingSubscriptionSuite
 import Test.Hspec
 
@@ -88,7 +89,7 @@ main = do
       logger :: Logger Hasura = Logger $ \l -> do
         let (logLevel, logType :: EngineLogType Hasura, logDetail) = toEngineLog l
         t <- liftIO $ getFormattedTime Nothing
-        liftIO $ putStrLn $ LBS.toString $ J.encode $ EngineLog t logLevel logType logDetail Nothing Nothing
+        liftIO $ putStrLn $ LBS.toString $ J.encode $ EngineLog t logLevel logType logDetail
 
       setupCacheRef = do
         httpManager <- HTTP.newManager HTTP.tlsManagerSettings
@@ -133,7 +134,7 @@ main = do
                 ApolloFederationDisabled
                 (_default closeWebsocketsOnMetadataChangeOption)
                 RelayModeEnabled
-            cacheBuildParams = CacheBuildParams httpManager (mkPgSourceResolver print) mkMSSQLSourceResolver staticConfig
+            cacheBuildParams = CacheBuildParams httpManager httpManager (mkPgSourceResolver print) mkMSSQLSourceResolver staticConfig
 
         (_appInit, appEnv) <-
           lowerManagedT
@@ -172,6 +173,7 @@ main = do
       $ beforeAll setupCacheRef
       $ describe "Hasura.Server.Migrate"
       $ MigrateSuite.suite sourceConfig pgContext pgConnInfo
+    describe "Source catalog suite" $ SourceCatalogSuite.suite pgContext pgConnInfo
     describe "Streaming subscription suite" $ streamingSubscriptionSuite
     describe "Event trigger log cleanup suite" $ eventTriggerLogCleanupSuite
 

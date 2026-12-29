@@ -90,32 +90,45 @@ mkPassthroughRequest queryx resolvedVariables =
     (Just resolvedVariables)
 
 -- | The request as http-log and the request's trace span record it: the values
--- of URL query parameters, and of a REST endpoint's path parameters, whose
+-- of a REST endpoint's path parameters, and of URL query parameters, whose
 -- names are listed in 'HASURA_GRAPHQL_LOG_MASKED_VARIABLES' become "[MASKED]".
+-- The query string is part of the span's @http.target@.
 maskRequestUrl :: HashSet Text -> EndpointTrie query -> Wai.Request -> Wai.Request
 maskRequestUrl maskedKeys endpoints req
   | Set.null maskedKeys = req
   | otherwise =
       req
-        { Wai.rawPathInfo = maybe path ((restPrefix <>) . maskRestPath) (BS.stripPrefix restPrefix path),
+        { Wai.rawPathInfo = maskPath (Wai.rawPathInfo req),
           Wai.rawQueryString = maskQueryString (Wai.rawQueryString req)
         }
   where
-    path = Wai.rawPathInfo req
-    restPrefix = "/api/rest/"
-    masked = "[MASKED]"
+    maskPath path = case BS.split '/' path of
+      leading : api : rest : segments
+        | BS.null leading && HTTP.urlDecode False api == "api" && HTTP.urlDecode False rest == "rest" ->
+            BS.intercalate "/" (leading : api : rest : maskRestSegments segments)
+      _ -> path
 
-    -- A path segment is masked when any endpoint matching the path, whatever
-    -- its method, binds that segment to a masked parameter name.
-    maskRestPath rest =
-      let segments = BS.split '/' rest
+    -- Spock joins the URL-decoded WAI path components into the wildcard;
+    -- runCustomEndpoint splits that wildcard again. Carry each piece's raw
+    -- segment index so an encoded slash cannot bypass the lookup. If any
+    -- piece is sensitive, replace its entire original segment rather than
+    -- reconstructing the encoded path.
+    maskRestSegments segments =
+      let indexed = zip [0 :: Int ..] segments
+          routed = [(i, piece) | (i, raw) <- indexed, piece <- T.splitOn "/" (bsToTxt (HTTP.urlDecode False raw))]
           templates =
             [ splitPath (Just . T.drop 1) (const Nothing) (_ceUrl endpoint)
-              | (methodMap, _) <- lookupPath (bsToTxt . HTTP.urlDecode False <$> segments) endpoints,
-                endpoint <- foldMap toList (MM.elems methodMap)
+            | (methodMap, _) <- lookupPath (map snd routed) endpoints,
+              endpoint <- foldMap toList (MM.elems methodMap)
             ]
-          isMaskedAt i = any (\template -> maybe False (`Set.member` maskedKeys) (join (listToMaybe (drop i template)))) templates
-       in BS.intercalate "/" [if isMaskedAt i then masked else segment | (i, segment) <- zip [0 ..] segments]
+          maskedIndices =
+            Set.fromList
+              [ i
+              | template <- templates,
+                ((i, _), Just name) <- zip routed template,
+                Set.member name maskedKeys
+              ]
+       in [if Set.member i maskedIndices then "[MASKED]" else raw | (i, raw) <- indexed]
 
     maskQueryString queryString = case BS.uncons queryString of
       Just ('?', query) -> "?" <> BS.intercalate "&" (maskParam <$> BS.split '&' query)
@@ -123,7 +136,7 @@ maskRequestUrl maskedKeys endpoints req
     maskParam param =
       let (name, value) = BS.break (== '=') param
        in if not (BS.null value) && bsToTxt (HTTP.urlDecode True name) `Set.member` maskedKeys
-            then name <> "=" <> masked
+            then name <> "=" <> "[MASKED]"
             else param
 
 data RestRequest method = RestRequest

@@ -8,7 +8,7 @@ import {
   CollapsibleHeader,
   Radio,
   Text,
-  AceEditor,
+  JsonCodeBlock,
 } from '@hasura/shared/ui';
 import { getDatabaseMethods, Operator } from '@hasura/metadata/data-source';
 import { getTypeName, getIngForm } from '@hasura/shared/utils';
@@ -44,6 +44,7 @@ export interface RowPermissionsProps {
   defaultValues: Record<string, any>;
   permissionsKey: 'check' | 'filter';
   roleName: string;
+  onOptionsLoadingChange?: (isLoading: boolean) => void;
 }
 
 enum SelectedSection {
@@ -128,6 +129,7 @@ export const RowPermissionsSection: React.FC<RowPermissionsProps> = ({
   permissionsKey,
   roleName,
   metadata,
+  onOptionsLoadingChange,
 }) => {
   const { data: tableName, isLoading } = useTypeName({
     table: metadataTable,
@@ -150,6 +152,8 @@ export const RowPermissionsSection: React.FC<RowPermissionsProps> = ({
   );
 
   const selectedSection = watch(rowPermissionsCheckType);
+  const resetBuilderDraft = () =>
+    setValue(`${permissionsKey}UnfinishedGroupPaths`, []);
 
   return (
     <fieldset key={queryType} className="grid gap-2">
@@ -161,6 +165,7 @@ export const RowPermissionsSection: React.FC<RowPermissionsProps> = ({
           onClick={() => {
             setValue(rowPermissionsCheckType, SelectedSection.NoChecks);
             setValue(rowPermissions, {});
+            resetBuilderDraft();
           }}
         >
           <NoChecksLabel />
@@ -188,6 +193,7 @@ export const RowPermissionsSection: React.FC<RowPermissionsProps> = ({
                     data,
                   );
                   setValue(...newValues);
+                  resetBuilderDraft();
                 }}
               >
                 <span data-test="mutual-check">
@@ -205,19 +211,9 @@ export const RowPermissionsSection: React.FC<RowPermissionsProps> = ({
                       : {},
                   )}
                   data-testid="external-check-json-editor"
-                  className="mt-4 p-6 min-h-32 w-full"
+                  className="mt-4 w-full"
                 >
-                  <AceEditor
-                    mode="json"
-                    minLines={1}
-                    fontSize={14}
-                    height="18px"
-                    width="100%"
-                    name={`${tableName}-json-editor`}
-                    value={JSON.stringify(data[getRowPermission(type)])}
-                    onChange={() => setValue(rowPermissionsCheckType, type)}
-                    editorProps={{ $blockScrolling: true }}
-                  />
+                  <JsonCodeBlock value={data[getRowPermission(type)] ?? {}} />
                 </div>
               )}
             </div>
@@ -239,6 +235,7 @@ export const RowPermissionsSection: React.FC<RowPermissionsProps> = ({
             // @ts-ignore
             // problem with inferring other types than select which does not have 'check'
             setValue(rowPermissions, defaultValues[rowPermissions]);
+            resetBuilderDraft();
           }}
         >
           <CustomLabel />
@@ -252,6 +249,7 @@ export const RowPermissionsSection: React.FC<RowPermissionsProps> = ({
                 permissionsKey={permissionsKey}
                 table={metadataTable.table}
                 source={source}
+                onOptionsLoadingChange={onOptionsLoadingChange}
               />
             ) : (
               <Skeleton height="1rem" width="100%" />
@@ -280,12 +278,12 @@ export interface RowPermissionsWrapperProps {
   children?: React.ReactNode;
 }
 
-const getStatus = (rowPermissions: string) => {
-  if (!rowPermissions) {
+const getStatus = (checkType: string) => {
+  if (!checkType || checkType === 'none') {
     return 'No access';
   }
 
-  if (rowPermissions === '{}') {
+  if (checkType === 'no_checks') {
     return 'Without any checks';
   }
 
@@ -297,8 +295,8 @@ export const RowPermissionsSectionWrapper: React.FC<
 > = ({ children, queryType, roleName, defaultOpen }) => {
   const { watch } = useFormContext();
 
-  const rowPermissions = watch('rowPermissions');
-  const status = getStatus(rowPermissions);
+  const checkType = watch(getRowPermissionCheckType(queryType));
+  const status = getStatus(checkType);
 
   return (
     <div className="mt-4">

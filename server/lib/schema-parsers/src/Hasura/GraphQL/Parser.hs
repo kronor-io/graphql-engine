@@ -52,6 +52,7 @@ module Hasura.GraphQL.Parser
     fieldWithDefault',
     fieldOptional,
     fieldOptional',
+    sequenceInputFields,
     wrapFieldParser,
     handleTypename,
     selection,
@@ -67,7 +68,6 @@ module Hasura.GraphQL.Parser
     subselection_,
     jsonToGraphQL,
     valueToJSON,
-    module Hasura.GraphQL.Parser.Class,
     module Hasura.GraphQL.Parser.ErrorCode,
     module Hasura.GraphQL.Parser.Monad,
     module Hasura.GraphQL.Parser.Names,
@@ -76,7 +76,6 @@ module Hasura.GraphQL.Parser
   )
 where
 
-import Hasura.GraphQL.Parser.Class
 import Hasura.GraphQL.Parser.Directives
 import Hasura.GraphQL.Parser.ErrorCode
 import Hasura.GraphQL.Parser.Internal.Convert

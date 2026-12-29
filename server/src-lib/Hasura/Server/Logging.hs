@@ -7,6 +7,8 @@ module Hasura.Server.Logging
     mkHttpAccessLogContext,
     mkHttpErrorLogContext,
     mkHttpLog,
+    maskPostgresErrorArguments,
+    maskPostgresErrorArgumentsForLog,
     HttpInfoLog (..),
     OperationLog (..),
     HttpLogContext (..),
@@ -26,7 +28,7 @@ module Hasura.Server.Logging
     emptyHttpLogMetadata,
     MetadataQueryLoggingMode (..),
     HttpLogQueryOnlyOnError (..),
-    LogPreparedArguments (..),
+    LogMaskedPreparedArguments (..),
     LoggingSettings (..),
     SchemaSyncThreadType (..),
     SchemaSyncLog (..),
@@ -39,6 +41,7 @@ where
 
 import Control.Lens ((^?))
 import Data.Aeson qualified as J
+import Data.Aeson.KeyMap qualified as KM
 import Data.Aeson.Lens (key, _String)
 import Data.ByteString.Lazy qualified as BL
 import Data.Environment qualified as Env
@@ -271,15 +274,15 @@ instance J.ToJSON HttpLogQueryOnlyOnError where
     HttpLogQueryOnlyOnErrorEnabled -> J.Bool True
     HttpLogQueryOnlyOnErrorDisabled -> J.Bool False
 
--- | Whether query-log includes the values of the generated SQL's prepared
--- arguments, or only their positions.
-data LogPreparedArguments = LogPreparedArgumentsEnabled | LogPreparedArgumentsDisabled
+-- | Whether logs mask Postgres prepared argument values while retaining
+-- their positions.
+data LogMaskedPreparedArguments = LogMaskedPreparedArgumentsEnabled | LogMaskedPreparedArgumentsDisabled
   deriving (Show, Eq)
 
-instance J.ToJSON LogPreparedArguments where
+instance J.ToJSON LogMaskedPreparedArguments where
   toJSON = \case
-    LogPreparedArgumentsEnabled -> J.Bool True
-    LogPreparedArgumentsDisabled -> J.Bool False
+    LogMaskedPreparedArgumentsEnabled -> J.Bool True
+    LogMaskedPreparedArgumentsDisabled -> J.Bool False
 
 -- | Setting used to control the information in logs
 data LoggingSettings = LoggingSettings
@@ -289,11 +292,10 @@ data LoggingSettings = LoggingSettings
     -- See Note [Disable query printing for metadata queries]
     _lsMetadataQueryLoggingMode :: MetadataQueryLoggingMode,
     _lsHttpLogQueryOnlyOnError :: HttpLogQueryOnlyOnError,
-    -- | Set of variable names whose values should be masked in query logs and
-    -- in the request payload attached to http-log.
+    -- | Set of names whose values should be masked in logs and request span names.
     -- When a variable name matches, its value is replaced with "[MASKED]".
     _lsLogMaskedVariables :: HashSet Text,
-    _lsLogPreparedArguments :: LogPreparedArguments,
+    _lsLogMaskedPreparedArguments :: LogMaskedPreparedArguments,
     _lsTriggersErrorLogLevelStatus :: TriggersErrorLogLevelStatus,
     _lsRedactEventTriggerLogs :: RedactEventTriggerLogsStatus,
     _lsRedactScheduledTriggerLogs :: RedactScheduledTriggerLogsStatus,
@@ -534,16 +536,16 @@ addQuery :: RequestStatus -> Maybe J.Value -> Text -> LoggingSettings -> Maybe J
 addQuery requestStatus parsedReq path loggingSettings
   -- Attach parsed request payload to 'query' field, with the values of any
   -- keys listed in 'HASURA_GRAPHQL_LOG_MASKED_VARIABLES' masked.
-  | isQueryIncludedInLogs requestStatus path loggingSettings = maskParsedRequest <$> parsedReq
+  | isQueryIncludedInLogs requestStatus path loggingSettings = maskPayload <$> parsedReq
   -- If the query cannot be included, attach only the 'operationName' when the
   -- 'HASURA_GRAPHQL_HTTP_LOG_QUERY_ONLY_ON_ERROR' option is enabled.
   | _lsHttpLogQueryOnlyOnError loggingSettings == HttpLogQueryOnlyOnErrorEnabled =
-      Just $ J.object ["operationName" J..= (fmap (^? key "operationName" . _String)) parsedReq]
+      Just $ maskPayload $ J.object ["operationName" J..= (fmap (^? key "operationName" . _String)) parsedReq]
   -- Otherwise, include only the 'type' field for metadata requests. For other requests, 'type' will be null.
-  | otherwise = Just $ J.object ["type" J..= (fmap (^? key "type" . _String)) parsedReq]
+  | otherwise = Just $ maskPayload $ J.object ["type" J..= (fmap (^? key "type" . _String)) parsedReq]
   where
     maskedKeys = _lsLogMaskedVariables loggingSettings
-    maskParsedRequest
+    maskPayload
       | Set.null maskedKeys = id
       | otherwise = maskJsonValue maskedKeys
 
@@ -605,7 +607,7 @@ mkHttpAccessLogContext userInfoM loggingSettings reqId req (_, parsedReq) uncomp
                               BatchOperationError
                                 $ BatchOperationErrorLog
                                   (addQuery RequestStatusError parsedReq (hlPath http) loggingSettings)
-                                  gqelError
+                                  (maskPostgresErrorArguments loggingSettings gqelError)
                         )
                         opLogs
               )
@@ -626,8 +628,17 @@ mkHttpErrorLogContext ::
   Maybe CompressionType ->
   [HTTP.Header] ->
   HttpLogContext
-mkHttpErrorLogContext userInfoM loggingSettings reqId waiReq (reqBody, parsedReq) err mTiming compressTypeM headers =
+mkHttpErrorLogContext userInfoM loggingSettings reqId waiReq (reqBody, parsedRequest) err mTiming compressTypeM headers =
   let requestStatus = RequestStatusError
+      includePayload = isQueryIncludedInLogs requestStatus (hlPath http) loggingSettings
+      maskingEnabled = not $ Set.null $ _lsLogMaskedVariables loggingSettings
+      -- If the handler has not parsed the body (e.g. REST or authentication
+      -- before parsing), decode it for logging only. Never emit unparsed
+      -- bytes when name-based masking is active.
+      parsedReq
+        | includePayload && maskingEnabled = parsedRequest <|> J.decode reqBody
+        | otherwise = parsedRequest
+      reqToLog body = guard (includePayload && not maskingEnabled) *> body
       http =
         HttpInfoLog
           { hlStatus = qeStatus err,
@@ -650,13 +661,31 @@ mkHttpErrorLogContext userInfoM loggingSettings reqId waiReq (reqBody, parsedReq
             olQuery = addQuery requestStatus parsedReq (hlPath http) loggingSettings,
             -- if parsedReq is Nothing, add the raw query
             olRawQuery = maybe (reqToLog $ Just $ bsToTxt $ BL.toStrict reqBody) (const Nothing) parsedReq,
-            olError = Just err,
+            olError = Just (maskPostgresErrorArguments loggingSettings err),
             olRequestMode = RequestModeError
           }
-
-      reqToLog :: Maybe a -> Maybe a
-      reqToLog req = if (isQueryIncludedInLogs requestStatus (hlPath http) loggingSettings) then req else Nothing
    in HttpLogContext http op reqId Nothing -- Batched operation logs are always reported in logHttpSuccess even if there are errors
+
+-- | Mask the positional arguments in the JSON form of a Postgres transaction
+-- error. Only change log copies of the error, not client responses.
+maskPostgresErrorArguments :: LoggingSettings -> QErr -> QErr
+maskPostgresErrorArguments = maskPostgresErrorArgumentsForLog . _lsLogMaskedPreparedArguments
+
+maskPostgresErrorArgumentsForLog :: LogMaskedPreparedArguments -> QErr -> QErr
+maskPostgresErrorArgumentsForLog policy err
+  | policy == LogMaskedPreparedArgumentsEnabled,
+    Just (ExtraInternal (J.Object obj)) <- qeInternal err,
+    Just (J.String _) <- KM.lookup "statement" obj,
+    Just (J.Bool _) <- KM.lookup "prepared" obj,
+    KM.member "error" obj,
+    Just arguments <- KM.lookup "arguments" obj =
+      err {qeInternal = Just $ ExtraInternal $ J.Object $ KM.insert "arguments" (maskArgs arguments) obj}
+  | otherwise = err
+  where
+    maskArgs = \case
+      J.Array args -> J.Array (J.String "[MASKED]" <$ args)
+      J.Null -> J.Null
+      _ -> J.String "[MASKED]"
 
 data HttpLogLine = HttpLogLine
   { _hlLogLevel :: !LogLevel,

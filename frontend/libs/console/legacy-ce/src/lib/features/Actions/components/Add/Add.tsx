@@ -1,6 +1,6 @@
 import React from 'react';
 import { Analytics, REDACT_EVERYTHING } from '@hasura/shared/analytics';
-import { Button, IconTooltip } from '@hasura/shared/ui';
+import { Button, IconTooltip, PageTitle } from '@hasura/shared/ui';
 import {
   getRequestTransformObject,
   getResponseTransformObject,
@@ -14,15 +14,19 @@ import getDefaultState, {
   getActionResponseTransformDefaultState,
 } from '../Form/state';
 import useActionForm from '../Form/useActionForm';
-import { useSearchParams } from 'react-router';
+import { useNavigate, useSearchParams } from 'react-router';
+import { useQueryClient } from '@tanstack/react-query';
+import { METADATA_QUERY_KEY } from '@hasura/metadata/api';
+import { dataRoutes } from '@hasura/shared/utils';
 import { useCurrentActionContext } from '../../context';
-import { Heading } from '@radix-ui/themes';
 
 const AddAction: React.FC = () => {
   useDocumentTitle('Add Action - Actions | Hasura');
   const { createAction, isPending: isCreating } = useCreateAction();
   const { metadata } = useCurrentActionContext();
   const [searchParams] = useSearchParams();
+  const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const {
     state,
     actionDefinitionOnChange,
@@ -56,6 +60,7 @@ const AddAction: React.FC = () => {
     getDefaultState(
       searchParams.get('action_sdl'),
       searchParams.get('types_sdl'),
+      searchParams.get('derived_operation'),
     ),
     getActionRequestTransformDefaultState(),
     getActionResponseTransformDefaultState(),
@@ -66,22 +71,30 @@ const AddAction: React.FC = () => {
     const responseTransform = getResponseTransformObject(
       responseTransformState,
     );
-    createAction({
-      metadata,
-      rawState: state,
-      requestTransform,
-      responseTransform,
-    }).catch(() => {
+    createAction(
+      {
+        metadata,
+        rawState: state,
+        requestTransform,
+        responseTransform,
+      },
+      async (actionName) => {
+        // the edit page reads the action from the metadata, so wait for the
+        // metadata to include it before navigating there
+        await queryClient.refetchQueries({ queryKey: [METADATA_QUERY_KEY] });
+        navigate(dataRoutes.manageAction(actionName, 'modify'));
+      },
+    ).catch(() => {
       //
     });
   };
 
   return (
     <Analytics name="AddAction" {...REDACT_EVERYTHING}>
-      <div className="w-full overflow-y-auto mt-6 pr-4">
+      <div className="w-full overflow-y-auto">
         <div>
           <div className="mb-4">
-            <Heading size="6">Add a new action</Heading>
+            <PageTitle>Add a new action</PageTitle>
           </div>
 
           <ActionEditor
