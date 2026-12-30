@@ -262,8 +262,12 @@ also respected by the underlying `hs-opentelemetry-sdk` library.
 
 ## 5. Request Body Size Limit
 
-Limits the size of incoming HTTP request bodies. The `/v1/metadata` endpoint is
-exempt (to allow large metadata uploads).
+Limits the size of incoming HTTP request bodies, with or without a `Content-Length`.
+
+Metadata and migrations can be large, so **admins are exempt** on `/v1/metadata`,
+`/v1/query`, `/v2/query`, `/v1alpha1/pg_dump` and `/v1/graphql/explain`. These endpoints
+authenticate before reading the body, so clients without valid credentials can't make the
+server read it.
 
 ### Configuration
 
@@ -279,7 +283,7 @@ exempt (to allow large metadata uploads).
 ### Code
 
 - CLI option: `server/src-lib/Hasura/Server/Init/Arg/Command/Serve.hs` (lines ~1299-1314)
-- Middleware: `server/src-lib/Hasura/App.hs` (lines ~1015-1021)
+- Limit and exemption: `server/src-lib/Hasura/Server/App.hs`, Note [Limiting the size of request bodies]
 
 ---
 

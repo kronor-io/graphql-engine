@@ -1059,14 +1059,6 @@ runHGEServer setupHook appStateRef initTime startupStatusHook consoleType ekgSto
           . Warp.setTimeout (unrefine appServerTimeout)
           $ Warp.defaultSettings
 
-      limitRequestSizeMw :: Wai.Middleware
-      limitRequestSizeMw app req respond = do
-        let enforceLimit = Wai.pathInfo req /= ["v1", "metadata"]
-        case (enforceLimit, Wai.requestBodyLength req) of
-          (True, Wai.KnownLength n) | n > fromIntegral appEnvMaxRequestBodyLength ->
-            respond (Wai.responseLBS HttpTypes.badRequest400 [] "")
-          _ -> app req respond
-
       setForkIOWithMetrics :: Warp.Settings -> Warp.Settings
       setForkIOWithMetrics = Warp.setFork \f -> do
         void
@@ -1129,7 +1121,7 @@ runHGEServer setupHook appStateRef initTime startupStatusHook consoleType ekgSto
       setConnectionClose headers =
         (HttpTypes.hConnection, "close") : filter ((/= HttpTypes.hConnection) . fst) headers
 
-  liftIO $ Warp.runSettings warpSettings (closeOnShutdown (limitRequestSizeMw waiApplication))
+  liftIO $ Warp.runSettings warpSettings (closeOnShutdown waiApplication)
 
 -- | Part of a factorization of 'runHGEServer' to expose the constructed WAI
 -- application for testing purposes. See 'runHGEServer' for documentation.
