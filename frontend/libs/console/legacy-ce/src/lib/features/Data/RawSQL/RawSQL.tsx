@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import { Analytics, REDACT_EVERYTHING } from '@hasura/shared/analytics';
 import {
   AceEditor,
@@ -10,12 +10,13 @@ import {
   Input,
   LearnMoreLink,
   Text,
+  PageTitle,
 } from '@hasura/shared/ui';
 import StatementTimeout from './StatementTimeout';
 import {
   checkChangeLang,
   checkTextLength,
-  getSourceDriver,
+  parseStatementTimeout,
   unsupportedRawSQLDrivers,
 } from './utils';
 import { CLI_CONSOLE_MODE } from '@hasura/shared/types';
@@ -34,7 +35,7 @@ import {
   removeCommentsSQL,
 } from '@hasura/metadata/data-source';
 import { useAppContext } from '@hasura/shared/context';
-import { Em, Flex, Heading, Strong } from '@radix-ui/themes';
+import { Em, Flex, Grid, Strong } from '@radix-ui/themes';
 
 /**
  * # RawSQL React FC
@@ -52,6 +53,7 @@ const RawSQL = () => {
   const [isMigrationChecked, setIsMigrationChecked] = useState(false);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isReadOnlyChecked, setIsReadOnlyChecked] = useState(false);
+  const [isNoTransactionChecked, setIsNoTransactionChecked] = useState(false);
   const [isTableTrackChecked, setIsTableTrackChecked] = useState(false);
   const [isCascadeChecked, setIsCascadeChecked] = useState(false);
   const [migrationName, setMigrationName] = useState('run_sql_migration');
@@ -62,69 +64,89 @@ const RawSQL = () => {
     isPending: isLoading,
   } = useRunRawSQL();
 
-  const [statementTimeout, setStatementTimeout] = useState<number | null>(
-    Number(getLSItem(LS_KEYS.rawSqlStatementTimeout)) || 10,
-  );
+  // a cleared timeout is stored as 0 and stays cleared after a reload
+  const [statementTimeout, setStatementTimeout] = useState<number>(() => {
+    const stored = getLSItem(LS_KEYS.rawSqlStatementTimeout);
+    return stored ? parseStatementTimeout(stored) : 10;
+  });
 
   const nativeSources =
     meta?.metadata?.sources?.filter((source) => isNativeDriver(source.kind)) ??
     [];
 
-  const [selectedDatabase, setSelectedDatabase] = useState(
-    searchParams.get('source') || nativeSources?.[0]?.name,
+  // Metadata may still be loading on the first render, so the default source is
+  // resolved on every render instead of being captured in the initial state.
+  const [pickedDatabase, setPickedDatabase] = useState(
+    searchParams.get('source'),
   );
-  const [suggestLangChange, setSuggestLangChange] = useState(false);
-  const selectedDriver = nativeSources.find(
-    (source) => source.name === selectedDatabase,
-  )?.kind;
+  const selectedSource =
+    nativeSources.find((source) => source.name === pickedDatabase) ??
+    nativeSources[0];
+  const selectedDatabase = selectedSource?.name;
+  const selectedDriver = selectedSource?.kind;
+
+  // `suggestLangChange` is fully derived from the SQL text and the selected
+  // driver, so compute it during render instead of mirroring it into state via
+  // an effect (this also removes an extra render pass).
+  const suggestLangChange = checkChangeLang(sql, selectedDriver);
 
   const dataSource = selectedDriver ? getDatabaseMethods(selectedDriver) : null;
   const isTrackingSupported =
     dataSource?.check.isFeatureSupported('rawSQL.tracking') ?? false;
+  const isNoTransactionSupported =
+    dataSource?.check.isFeatureSupported('rawSQL.noTransaction') ?? false;
   const isCLIMode = envVars.consoleMode === CLI_CONSOLE_MODE;
+
+  const isRawSQLSupported =
+    !!selectedDriver && !unsupportedRawSQLDrivers.includes(selectedDriver);
+
+  // "No transaction" is only sent while it's shown
+  const isNoTransaction =
+    isNoTransactionChecked && isRawSQLSupported && isNoTransactionSupported;
 
   // Derived straight from `dataSource` (already computed above); a plain value
   // the React Compiler can memoize, instead of a manual useMemo it had to skip.
+  // The timeout is a `SET LOCAL`, which has no effect outside a transaction.
   const isStatementTimeoutSupported = dataSource
-    ? typeof dataSource.utilities.statementTimeoutSQL === 'function'
+    ? typeof dataSource.utilities.statementTimeoutSQL === 'function' &&
+      !isNoTransaction
     : null;
 
-  useEffect(() => {
-    if (isStatementTimeoutSupported === false) {
-      setStatementTimeout(null);
-    }
-  }, [isStatementTimeoutSupported]);
+  // Keep the entered timeout when switching to a driver without support for
+  // it, so it's still there when switching back; it's only left out of runs.
+  const effectiveStatementTimeout = isStatementTimeoutSupported
+    ? statementTimeout
+    : null;
 
-  const dropDownSelectorValueChange = (value: string) => {
-    const driver = getSourceDriver(nativeSources, value);
-    setSelectedDatabase(driver);
-  };
+  // "Track this" is only sent while it's shown and enabled
+  const isTableTracked =
+    isTableTrackChecked &&
+    isRawSQLSupported &&
+    isTrackingSupported &&
+    !suggestLangChange;
 
-  useEffect(() => {
-    if (checkChangeLang(sql, selectedDriver)) {
-      setSuggestLangChange(true);
-    } else if (suggestLangChange) {
-      setSuggestLangChange(false);
-    }
-  }, [sql, selectedDriver]);
-
-  const submitSQL = () => {
-    if (!selectedDriver) {
+  const runSQL = (sql: string, migration?: { name: string }) => {
+    if (!selectedDriver || !selectedDatabase) {
       return;
     }
 
-    if (!isNativeDriver(selectedDriver)) {
-      fetchRunSQLResult({
-        source: {
-          name: selectedDatabase,
-          kind: selectedDriver,
-        },
-        sql,
-        isTableTracked: isTableTrackChecked,
-        cascade: isCascadeChecked,
-        readOnly: isReadOnlyChecked,
-        statementTimeout,
-      });
+    fetchRunSQLResult({
+      source: {
+        name: selectedDatabase,
+        kind: selectedDriver,
+      },
+      sql,
+      isTableTracked,
+      cascade: isCascadeChecked,
+      readOnly: isReadOnlyChecked,
+      noTransaction: isNoTransaction,
+      statementTimeout: effectiveStatementTimeout,
+      migration,
+    });
+  };
+
+  const submitSQL = (sql: string) => {
+    if (!selectedDriver || !selectedDatabase) {
       return;
     }
 
@@ -146,31 +168,29 @@ const RawSQL = () => {
     if (migrationStatus === 'healthy') {
       if (!isMigrationChecked && isCLIMode) {
         // if migration is not checked, check if is schema modification
-        if (dataSource?.check.isSchemaModification(sql)) {
+        if (dataSource?.check.isSchemaModification(removeCommentsSQL(sql))) {
           setIsModalOpen(true);
           return;
         }
       }
 
-      migration = {
-        name: migrationName || 'run_sql_migration',
-      };
+      if (isMigrationChecked) {
+        migration = { name: migrationName || 'run_sql_migration' };
+      }
     }
 
-    fetchRunSQLResult({
-      source: {
-        name: selectedDatabase,
-        kind: selectedDriver,
-      },
-      sql,
-      isTableTracked: isTableTrackChecked,
-      cascade: isCascadeChecked,
-      readOnly: isReadOnlyChecked,
-      statementTimeout,
-      migration,
-    });
-    // navigate('/data/sql');
+    runSQL(sql, migration);
   };
+
+  const suggestedChecksRef = useRef<{
+    migration: boolean;
+    track: boolean;
+  } | null>(null);
+
+  const submitSQLRef = useRef(submitSQL);
+  useLayoutEffect(() => {
+    submitSQLRef.current = submitSQL;
+  });
 
   const getMigrationWarningModal = () => {
     const onModalClose = () => {
@@ -179,21 +199,7 @@ const RawSQL = () => {
 
     const onConfirmNoMigration = () => {
       setIsModalOpen(false);
-      if (!selectedDriver) {
-        return;
-      }
-
-      fetchRunSQLResult({
-        source: {
-          name: selectedDatabase,
-          kind: selectedDriver,
-        },
-        sql,
-        isTableTracked: isTableTrackChecked,
-        cascade: isCascadeChecked,
-        readOnly: isReadOnlyChecked,
-        statementTimeout,
-      });
+      runSQL(sql);
     };
 
     if (!isModalOpen) {
@@ -222,57 +228,55 @@ const RawSQL = () => {
   };
 
   const getSQLSection = () => {
-    const handleSQLChange = (val) => {
-      const cleanSql = removeCommentsSQL(val);
+    // What the SQL implies for "This is a migration" and "Track this".
+    const getSuggestedChecks = (cleanSql: string) => {
+      if (!dataSource?.check.isSchemaModification(cleanSql)) {
+        return { migration: false, track: false };
+      }
+
+      const objects = isTrackingSupported
+        ? (dataSource.utilities.parseCreateSchemaSQL?.(cleanSql) ?? [])
+        : [];
+      const trackedObjectNames = (
+        meta && selectedDatabase
+          ? MetadataSelectors.getTables(selectedDatabase)(meta)
+          : []
+      )
+        .map((t) => extractTableInfo(t.table))
+        .filter((info): info is NonNullable<typeof info> => Boolean(info))
+        .map((info) => [info.schema, info.name].join('.'));
+
+      // functions are left out: they may only be meant as computed fields
+      const allObjectsTrackable = objects.every(
+        (object) =>
+          object.type !== 'function' &&
+          !trackedObjectNames.includes([object.schema, object.name].join('.')),
+      );
+
+      return {
+        migration: true,
+        track: objects.length > 0 && allObjectsTrackable,
+      };
+    };
+
+    const handleSQLChange = (val: string) => {
       setSQL(val);
 
       if (!selectedDriver) {
         return;
       }
 
-      // set migration checkbox true
-      if (!dataSource?.check.isSchemaModification(cleanSql)) {
-        setIsMigrationChecked(false);
-        return;
+      // Only apply a suggestion when it changes, so a checkbox the user
+      // toggled isn't reset on every keystroke.
+      const suggested = getSuggestedChecks(removeCommentsSQL(val));
+      const previous = suggestedChecksRef.current;
+      if (suggested.migration !== previous?.migration) {
+        setIsMigrationChecked(suggested.migration);
       }
-
-      setIsMigrationChecked(true);
-      // set track this checkbox true if tracking is supported for the driver
-      if (isTrackingSupported) {
-        const objects = dataSource?.utilities.parseCreateSchemaSQL
-          ? dataSource?.utilities.parseCreateSchemaSQL(cleanSql)
-          : [];
-        if (objects?.length) {
-          let allObjectsTrackable = true;
-
-          const trackedTables = (
-            meta ? MetadataSelectors.getTables(selectedDatabase)(meta) : []
-          )
-            .map((t) => extractTableInfo(t.table)!)
-            .filter(Boolean);
-          const trackedObjectNames = trackedTables.map((schema) => {
-            return [schema.schema, schema.name].join('.');
-          });
-
-          allObjectsTrackable = objects.every((object) => {
-            if (object.type === 'function') {
-              return false;
-            }
-
-            const objectName = [object.schema, object.name].join('.');
-
-            if (trackedObjectNames.includes(objectName)) {
-              return false;
-            }
-
-            return true;
-          });
-
-          setIsTableTrackChecked(allObjectsTrackable);
-        } else {
-          setIsTableTrackChecked(false);
-        }
+      if (suggested.track !== previous?.track) {
+        setIsTableTrackChecked(suggested.track);
       }
+      suggestedChecksRef.current = suggested;
     };
 
     return (
@@ -290,9 +294,14 @@ const RawSQL = () => {
             {
               name: 'submit',
               bindKey: { win: 'Ctrl-Enter', mac: 'Command-Enter' },
+              // react-ace registers commands only on mount, so this goes
+              // through a ref to reach the latest state. The editor text is
+              // read directly since `onChange` is debounced.
               exec: ((editor) => {
-                if (editor?.getValue()) {
-                  submitSQL();
+                const value = editor?.getValue();
+                if (value) {
+                  setSQL(value);
+                  submitSQLRef.current(value);
                 }
               }) as any,
             },
@@ -329,7 +338,7 @@ const RawSQL = () => {
 
   const getReadOnlySection = () => {
     return (
-      <Flex className="mt-3" gap="2">
+      <Flex gap="2">
         <Checkbox
           value={isReadOnlyChecked}
           id="read-only-checkbox"
@@ -348,6 +357,37 @@ const RawSQL = () => {
     );
   };
 
+  const getNoTransactionSection = () => {
+    return (
+      <div className="mt-3">
+        <Flex gap="2">
+          <Checkbox
+            value={isNoTransactionChecked}
+            id="no-transaction-checkbox"
+            onChange={(checked) => {
+              setIsNoTransactionChecked(checked === true);
+            }}
+          >
+            No transaction
+          </Checkbox>
+          <IconTooltip
+            message={
+              'Run each statement on its own, outside a transaction, for statements like CREATE INDEX CONCURRENTLY. If a statement fails, the ones before it are not rolled back, and the statement timeout does not apply.'
+            }
+          />
+        </Flex>
+        {isNoTransactionChecked && isCLIMode && isMigrationChecked && (
+          <Text as="p" size="2" className="mt-2">
+            <Em>
+              Note: the migration file does not record this option. Apply it
+              with <code>hasura migrate apply --no-transaction</code>.
+            </Em>
+          </Text>
+        )}
+      </div>
+    );
+  };
+
   const getTrackThisSection = () => {
     const dispatchTrackThis = () => {
       setIsTableTrackChecked((prev) => !prev);
@@ -356,7 +396,7 @@ const RawSQL = () => {
     const isDisabled = suggestLangChange;
 
     return (
-      <Flex className="mt-6" align="center" gap="2">
+      <Flex align="center" gap="2">
         <Checkbox
           value={isTableTrackChecked}
           id="track-checkbox"
@@ -447,18 +487,16 @@ const RawSQL = () => {
     return null;
   };
 
-  const updateStatementTimeout = (value) => {
-    const timeoutInSeconds = Number(value.trim());
-    const isValidTimeout = timeoutInSeconds > 0 && !isNaN(timeoutInSeconds);
-
+  const updateStatementTimeout = (value: string) => {
+    const timeoutInSeconds = parseStatementTimeout(value);
     setLSItem(LS_KEYS.rawSqlStatementTimeout, timeoutInSeconds.toString());
-    setStatementTimeout(isValidTimeout ? timeoutInSeconds : 0);
+    setStatementTimeout(timeoutInSeconds);
   };
 
   return (
     <Analytics name="RawSQL" {...REDACT_EVERYTHING}>
-      <div className="p-6">
-        <Heading size="4">Raw SQL</Heading>
+      <div className="px-6 py-5">
+        <PageTitle>Raw SQL</PageTitle>
         <div className="my-4 pl-4">
           <NotesSection suggestLangChange={suggestLangChange} />
         </div>
@@ -473,24 +511,37 @@ const RawSQL = () => {
                   name: source.name,
                   driver: source.kind,
                 }))}
-                defaultValue={selectedDatabase}
-                onChange={dropDownSelectorValueChange}
+                value={selectedDatabase}
+                onChange={setPickedDatabase}
               />
             </div>
           </div>
           <div className="my-4">{getSQLSection()}</div>
           <div>
-            {!selectedDriver ||
-            unsupportedRawSQLDrivers.includes(selectedDriver) ? null : (
+            {!isRawSQLSupported ? null : (
               <>
-                {isTrackingSupported ? getTrackThisSection() : null}
-                {getMetadataCascadeSection()}
-                {getReadOnlySection()}
+                <Grid
+                  columns={{
+                    initial: '1',
+                    md: '2',
+                  }}
+                >
+                  <div>
+                    {isTrackingSupported ? getTrackThisSection() : null}
+                    {getMetadataCascadeSection()}
+                  </div>
+                  <div>
+                    {getReadOnlySection()}
+                    {isNoTransactionSupported
+                      ? getNoTransactionSection()
+                      : null}
+                  </div>
+                </Grid>
                 {getMigrationSection()}
               </>
             )}
 
-            {statementTimeout !== null && isStatementTimeoutSupported && (
+            {isStatementTimeoutSupported && (
               <StatementTimeout
                 statementTimeout={statementTimeout}
                 isCliMode={isCLIMode}
@@ -501,15 +552,12 @@ const RawSQL = () => {
             <div className="mt-6">
               <Button
                 type="submit"
-                onClick={submitSQL}
-                mode="default"
+                onClick={() => submitSQL(sql)}
+                mode="primary"
                 data-test="run-sql"
-                disabled={
-                  !sql?.length ||
-                  !selectedDriver ||
-                  unsupportedRawSQLDrivers.includes(selectedDriver)
-                }
+                disabled={!sql?.length || !isRawSQLSupported}
                 loading={isLoading}
+                loadingText="Running..."
               >
                 Run!
               </Button>

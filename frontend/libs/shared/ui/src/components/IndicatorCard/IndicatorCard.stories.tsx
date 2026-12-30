@@ -1,4 +1,3 @@
-import React from 'react';
 import { Meta } from '@storybook/react-webpack5';
 import { IndicatorCard } from './IndicatorCard';
 
@@ -7,7 +6,7 @@ export default {
   component: IndicatorCard,
 } as Meta<typeof IndicatorCard>;
 
-export const showcase = () => (
+export const Showcase = () => (
   <div className="space-y-4">
     <IndicatorCard>
       This is a card component with an `info` indication state.

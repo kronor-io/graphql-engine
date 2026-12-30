@@ -10,7 +10,7 @@ import { MetadataWrapper } from '../../../components';
 import { MetadataSelectors } from '@hasura/metadata/helpers';
 import { Flex } from '@radix-ui/themes';
 
-export type NativeQueryRelationshipWidgetProps = {
+type NativeQueryRelationshipWidgetProps = {
   fromNativeQuery: string;
   dataSourceName: string;
   defaultValues?: NativeQueryRelationshipFormSchema;
@@ -96,7 +96,15 @@ export const NativeQueryRelationshipWidget = ({
         }}
         render={({ data }) => (
           <div className="px-4">
-            <Form onSubmit={!asDialog ? onSubmit : () => {}}>
+            <Form
+              onSubmit={
+                !asDialog
+                  ? onSubmit
+                  : () => {
+                      /* noop */
+                    }
+              }
+            >
               <TrackNativeQueryRelationshipForm
                 fromNativeQuery={data.fromQuery?.root_field_name ?? ''}
                 nativeQueryOptions={data.queries

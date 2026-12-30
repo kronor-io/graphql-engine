@@ -107,7 +107,7 @@ import Hasura.GraphQL.Execute.Action.Subscription
 import Hasura.GraphQL.Execute.Subscription.Poll qualified as ES
 import Hasura.GraphQL.Execute.Subscription.State qualified as ES
 import Hasura.GraphQL.Logging (MonadExecutionLog (..), MonadQueryLog (..))
-import Hasura.GraphQL.Logging.QueryLog (maskQueryLog)
+import Hasura.GraphQL.Logging.QueryLog (maskPreparedArguments, maskQueryLog)
 import Hasura.GraphQL.Transport.HTTP
   ( CacheResult (..),
     MonadExecuteQuery (..),
@@ -165,7 +165,7 @@ import Hasura.ShutdownLatch
 import Hasura.Tracing
 import Network.HTTP.Client qualified as HTTP
 import Network.HTTP.Client.CreateManager (mkHttpManager)
-import Network.HTTP.Types (badRequest400)
+import Network.HTTP.Types qualified as HttpTypes
 import Network.Types.Extended
 import Network.Wai (Application)
 import Network.Wai qualified as Wai
@@ -410,9 +410,9 @@ initialiseAppEnv ::
   SamplingPolicy ->
   ManagedT m (AppInit, AppEnv)
 initialiseAppEnv env BasicConnectionInfo {..} serveOptions@ServeOptions {..} liveQueryHook serverMetrics prometheusMetrics traceSamplingPolicy = do
-  when (soDisableAdminSecret && isNothing soAuthHook && null soJwtSecret)
+  when (soDisableAdminSecret && isNothing soAuthHook && null soJwtSecret && isNothing soUnAuthRole)
     $ throwErrExit InvalidEnvironmentVariableOptionsError
-    $ "Fatal Error: requires either HASURA_GRAPHQL_AUTH_HOOK or HASURA_GRAPHQL_JWT_SECRET when the admin secret is disabled"
+    $ "Fatal Error: requires either HASURA_GRAPHQL_AUTH_HOOK, HASURA_GRAPHQL_JWT_SECRET, or HASURA_GRAPHQL_UNAUTHORIZED_ROLE when the admin secret is disabled"
 
   loggers@(Loggers _loggerCtx logger pgLogger) <- mkLoggers soEnabledLogTypes soLogLevel
 
@@ -489,7 +489,7 @@ initialiseAppEnv env BasicConnectionInfo {..} serveOptions@ServeOptions {..} liv
   latch <- liftIO newShutdownLatch
 
   -- Generate subscription state.
-  subscriptionsState <- liftIO $ initSubscriptionsState logger liveQueryHook
+  subscriptionsState <- liftIO $ initSubscriptionsState logger soLogMaskedPreparedArguments liveQueryHook
 
   -- Generate event's trigger shared state
   lockedEventsCtx <- liftIO $ initLockedEventsCtx
@@ -512,6 +512,7 @@ initialiseAppEnv env BasicConnectionInfo {..} serveOptions@ServeOptions {..} liv
           appEnvMetadataDbPool = metadataDbPool,
           appEnvIntrospectionDbPool = Nothing, -- No introspection storage for self-hosted CE
           appEnvManager = httpManager,
+          appEnvTenantManager = httpManager,
           appEnvLoggers = loggers,
           appEnvMetadataVersionRef = metaVersionRef,
           appEnvInstanceId = instanceId,
@@ -522,6 +523,7 @@ initialiseAppEnv env BasicConnectionInfo {..} serveOptions@ServeOptions {..} liv
               soEnableMetadataQueryLogging
               soHttpLogQueryOnlyOnError
               soLogMaskedVariables
+              soLogMaskedPreparedArguments
               soTriggersErrorLogLevelStatus
               soRedactEventTriggerLogs
               soRedactScheduledTriggerLogs
@@ -531,6 +533,7 @@ initialiseAppEnv env BasicConnectionInfo {..} serveOptions@ServeOptions {..} liv
           appEnvEnableReadOnlyMode = soReadOnlyMode,
           appEnvServerMetrics = serverMetrics,
           appEnvShutdownLatch = latch,
+          appEnvShutdownDrainDelay = seconds 5,
           appEnvMetaVersionRef = metaVersionRef,
           appEnvPrometheusMetrics = prometheusMetrics,
           appEnvTraceSamplingPolicy = traceSamplingPolicy,
@@ -540,7 +543,6 @@ initialiseAppEnv env BasicConnectionInfo {..} serveOptions@ServeOptions {..} liv
           appEnvTxIso = soTxIso,
           appEnvConsoleAssetsDir = soConsoleAssetsDir,
           appEnvConsoleSentryDsn = soConsoleSentryDsn,
-          appEnvDisableAdminSecret = soDisableAdminSecret,
           appEnvConnectionOptions = soConnectionOptions,
           appEnvWebSocketKeepAlive = soWebSocketKeepAlive,
           appEnvWebSocketConnectionInitTimeout = soWebSocketConnectionInitTimeout,
@@ -604,6 +606,7 @@ initialiseAppContext env serveOptions AppInit {..} = do
       cacheStaticConfig
       cacheDynamicConfig
       appEnvManager
+      appEnvTenantManager
       Nothing
   -- Initialise the 'AppStateRef' from 'RebuildableSchemaCacheRef' and 'RebuildableAppContext'.
   initialiseAppStateRef aiTLSAllowListRef Nothing appEnvServerMetrics rebuildableSchemaCache rebuildableAppCtx
@@ -668,6 +671,7 @@ buildFirstSchemaCache ::
   CacheStaticConfig ->
   CacheDynamicConfig ->
   HTTP.Manager ->
+  HTTP.Manager ->
   Maybe SchemaRegistry.SchemaRegistryContext ->
   m RebuildableSchemaCache
 buildFirstSchemaCache
@@ -680,8 +684,9 @@ buildFirstSchemaCache
   cacheStaticConfig
   cacheDynamicConfig
   httpManager
+  tenantHttpManager
   mSchemaRegistryContext = do
-    let cacheBuildParams = CacheBuildParams httpManager pgSourceResolver mssqlSourceResolver cacheStaticConfig
+    let cacheBuildParams = CacheBuildParams httpManager tenantHttpManager pgSourceResolver mssqlSourceResolver cacheStaticConfig
     result <-
       runExceptT
         $ runCacheBuild cacheBuildParams
@@ -702,11 +707,12 @@ buildFirstSchemaCache
 
 initSubscriptionsState ::
   Logger Hasura ->
+  LogMaskedPreparedArguments ->
   Maybe ES.SubscriptionPostPollHook ->
   IO ES.SubscriptionsState
-initSubscriptionsState logger liveQueryHook = ES.initSubscriptionsState postPollHook
+initSubscriptionsState logger maskPreparedArgs liveQueryHook = ES.initSubscriptionsState postPollHook
   where
-    postPollHook = fromMaybe (ES.defaultSubscriptionPostPollHook logger) liveQueryHook
+    postPollHook = fromMaybe (ES.defaultSubscriptionPostPollHook logger maskPreparedArgs) liveQueryHook
 
 initLockedEventsCtx :: IO LockedEventsCtx
 initLockedEventsCtx =
@@ -757,6 +763,7 @@ instance MonadTraceContext AppM where
 
 instance ProvidesNetwork AppM where
   askHTTPManager = asks appEnvManager
+  askTenantHTTPManager = asks appEnvTenantManager
 
 instance HasResourceLimits AppM where
   askHTTPHandlerLimit = pure $ ResourceLimits id
@@ -842,8 +849,11 @@ instance MonadGQLApiHandler AppM where
 
 instance MonadQueryLog AppM where
   logQueryLog logger ql = do
-    maskedKeys <- asks (_lsLogMaskedVariables . appEnvLoggingSettings)
-    unLoggerTracing logger (maskQueryLog maskedKeys ql)
+    loggingSettings <- asks appEnvLoggingSettings
+    let maskArguments = case _lsLogMaskedPreparedArguments loggingSettings of
+          LogMaskedPreparedArgumentsEnabled -> maskPreparedArguments
+          LogMaskedPreparedArgumentsDisabled -> id
+    unLoggerTracing logger (maskArguments (maskQueryLog (_lsLogMaskedVariables loggingSettings) ql))
 
 instance MonadExecutionLog AppM where
   logExecutionLog logger = unLoggerTracing logger
@@ -1054,7 +1064,7 @@ runHGEServer setupHook appStateRef initTime startupStatusHook consoleType ekgSto
         let enforceLimit = Wai.pathInfo req /= ["v1", "metadata"]
         case (enforceLimit, Wai.requestBodyLength req) of
           (True, Wai.KnownLength n) | n > fromIntegral appEnvMaxRequestBodyLength ->
-            respond (Wai.responseLBS badRequest400 [] "")
+            respond (Wai.responseLBS HttpTypes.badRequest400 [] "")
           _ -> app req respond
 
       setForkIOWithMetrics :: Warp.Settings -> Warp.Settings
@@ -1080,6 +1090,14 @@ runHGEServer setupHook appStateRef initTime startupStatusHook consoleType ekgSto
         LA.link =<< LA.async do
           waitForShutdown appEnvShutdownLatch
           unLogger logger $ mkGenericLog @Text LevelInfo "server" "Gracefully shutting down server"
+          -- Give active HTTP/1.x keep-alive clients a drain window to receive
+          -- Connection: close from closeOnShutdown before calling closeSocket.
+          -- In Warp 3.4.13+, closeSocket flips serverShuttingDown immediately,
+          -- which causes makeGracefulRecv (with settingsGracefulCloseTimeout1 = 0)
+          -- to close idle keep-alive sockets right away and race with clients
+          -- reusing them. Set to 0s in Cloud multitenant so restarting or
+          -- reassigning a tenant on the same port releases the socket promptly.
+          when (appEnvShutdownDrainDelay > seconds 0) $ sleep appEnvShutdownDrainDelay
           closeSocket
 
   finishTime <- liftIO Clock.getCurrentTime
@@ -1094,7 +1112,24 @@ runHGEServer setupHook appStateRef initTime startupStatusHook consoleType ekgSto
   -- any resources using the finalizers attached using 'ManagedT' above.
   -- Structuring things using the shutdown latch in this way lets us decide
   -- elsewhere exactly how we want to control shutdown.
-  liftIO $ Warp.runSettings warpSettings (limitRequestSizeMw waiApplication)
+
+  -- Once the shutdown latch is set, advertise Connection: close on HTTP/1.x
+  -- responses during the drain window before closeSocket runs, so clients stop
+  -- reusing keep-alive sockets cleanly before Warp closes idle connections.
+  -- HTTP/2 forbids the Connection header (RFC 9113).
+  let closeOnShutdown :: Application -> Application
+      closeOnShutdown app request respond = app request \response -> do
+        isShuttingDown <- shuttingDown appEnvShutdownLatch
+        respond
+          $ if isShuttingDown && Wai.httpVersion request < HttpTypes.http20
+            then Wai.mapResponseHeaders setConnectionClose response
+            else response
+
+      setConnectionClose :: HttpTypes.ResponseHeaders -> HttpTypes.ResponseHeaders
+      setConnectionClose headers =
+        (HttpTypes.hConnection, "close") : filter ((/= HttpTypes.hConnection) . fst) headers
+
+  liftIO $ Warp.runSettings warpSettings (closeOnShutdown (limitRequestSizeMw waiApplication))
 
 -- | Part of a factorization of 'runHGEServer' to expose the constructed WAI
 -- application for testing purposes. See 'runHGEServer' for documentation.
@@ -1404,7 +1439,7 @@ mkHGEServer setupHook appStateRef consoleType ekgStore = do
           $ processEventQueue
             logger
             fetchedEventsStatsLogger
-            appEnvManager
+            appEnvTenantManager
             (getSchemaCache appStateRef)
             (acEventEngineCtx <$> getAppContext appStateRef)
             activeEventProcessingThreads
@@ -1414,6 +1449,7 @@ mkHGEServer setupHook appStateRef consoleType ekgStore = do
             appEnvEnableMaintenanceMode
             (_lsTriggersErrorLogLevelStatus appEnvLoggingSettings)
             (_lsRedactEventTriggerLogs appEnvLoggingSettings)
+            (_lsLogMaskedPreparedArguments appEnvLoggingSettings)
 
     startAsyncActionsPollerThread logger lockedEventsCtx actionSubState = do
       AppEnv {..} <- lift askAppEnv
@@ -1489,7 +1525,7 @@ mkHGEServer setupHook appStateRef consoleType ekgStore = do
             (acEnvironment <$> getAppContext appStateRef)
             logger
             scheduledEventsStatsLogger
-            appEnvManager
+            appEnvTenantManager
             (pmScheduledTriggerMetrics appEnvPrometheusMetrics)
             (getSchemaCache appStateRef)
             lockedEventsCtx

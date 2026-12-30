@@ -20,7 +20,7 @@ const useConsoleNotifications = (
   refreshCatalogState: () => Promise<CatalogState>,
 ) => {
   const { serverVersion, endpoints, isProduction } = useAppContext();
-  const { hasuraUserId, getHeaders } = useAuthContext();
+  const { hasuraUserId } = useAuthContext();
   const { consoleState, notifications } = useTelemetryStore();
 
   const userType = hasuraUserId || 'admin';
@@ -37,12 +37,7 @@ const useConsoleNotifications = (
     }
 
     const { console_state: current_console_state } = catalogState;
-    let composedUpdatedState: ConsoleState = {
-      ...current_console_state,
-      console_notifications: {
-        ...current_console_state?.console_notifications,
-      },
-    };
+    let composedUpdatedState: ConsoleState;
 
     const userType = hasuraUserId || 'admin';
     const dbReadState =
@@ -127,8 +122,7 @@ const useConsoleNotifications = (
       }
     }
 
-    const headers = await getHeaders();
-    return updateCatalogState(notificationUrl, composedUpdatedState, headers)
+    return updateCatalogState(notificationUrl, composedUpdatedState, {})
       .then(refreshCatalogState)
       .catch((err) => {
         console.error('failed to update catalog state', err);

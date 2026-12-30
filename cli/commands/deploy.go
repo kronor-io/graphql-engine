@@ -22,7 +22,17 @@ func NewDeployCmd(ec *cli.ExecutionContext) *cobra.Command {
 		Use:   "deploy",
 		Short: "(PREVIEW) Utility command to apply Hasura Metadata & database migrations to graphql-engine",
 		Long: `When working with a Hasura instance, you'll apply Hasura Metadata and database migrations to the graphql-engine server. This command reduces the number of steps by completing the same tasks (` + " ``hasura metadata apply``" + " and ``hasura migrate apply``" + `) in one command.
-		
+
+The steps run in this order, and the command stops at the first step that fails:
+
+1. ` + "``hasura metadata apply``" + ` (config v3 only), so that the databases to migrate are known to the server
+2. ` + "``hasura migrate apply --all-databases``" + `
+3. ` + "``hasura metadata apply``" + `
+4. ` + "``hasura metadata reload``" + `
+5. ` + "``hasura seed apply``" + ` on all databases, when ` + "``--with-seeds``" + ` is set
+
+For example, if applying the migrations fails, the metadata from your project is not applied after the migrations.
+
 Further reading:
 - https://hasura.io/docs/latest/migrations-metadata-seeds/index/#migrations-in-graphql-engine
 - https://hasura.io/docs/latest/migrations-metadata-seeds/manage-migrations/
@@ -100,6 +110,12 @@ Further reading:
 		"skip TLS verification and disable cert checking (default: false)",
 	)
 	f.String("certificate-authority", "", "path to a cert file for the certificate authority")
+	f.StringArrayVar(
+		&ec.HGEHeaderFlags,
+		"header",
+		nil,
+		`custom HTTP header to send with every request to Hasura GraphQL Engine, in "Name: value" form; repeatable. e.g. --header "Authorization: Bearer <token>"`,
+	)
 	f.Bool("disable-interactive", false, "disables interactive prompts (default: false)")
 
 	util.BindPFlag(v, "endpoint", f.Lookup("endpoint"))
@@ -416,7 +432,7 @@ func (a *applyingSeedsFailedAction) Execute(ctx fsm.EventContext) eventType {
 		context.logger.Debug(context.err)
 	}
 
-	return fsm.NoOp
+	return failOperation
 }
 
 type failedOperationAction struct{}
@@ -502,6 +518,9 @@ func newConfigV3DeployFSM() *fsm.StateMachine {
 			},
 			applyingSeedsFailed: State{
 				Action: &applyingSeedsFailedAction{},
+				Events: Events{
+					failOperation: failedOperation,
+				},
 			},
 			failedOperation: State{
 				Action: &failedOperationAction{},
@@ -572,6 +591,9 @@ func newConfigV2DeployFSM() *fsm.StateMachine {
 			},
 			applyingSeedsFailed: State{
 				Action: &applyingSeedsFailedAction{},
+				Events: Events{
+					failOperation: failedOperation,
+				},
 			},
 			failedOperation: State{
 				Action: &failedOperationAction{},

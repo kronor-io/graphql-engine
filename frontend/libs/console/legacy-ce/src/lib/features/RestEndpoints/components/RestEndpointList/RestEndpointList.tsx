@@ -1,5 +1,5 @@
 import React from 'react';
-import { Flex, Heading } from '@radix-ui/themes';
+import { Flex } from '@radix-ui/themes';
 import { useLocation, useNavigate } from 'react-router';
 import { FaEdit, FaTimes, FaSearch, FaFilter } from 'react-icons/fa';
 import { Analytics, REDACT_EVERYTHING } from '@hasura/shared/analytics';
@@ -9,22 +9,21 @@ import {
   DropdownButton,
   BadgeColor,
   CardedTable,
-  hasuraToast,
   Collapsible,
   Text,
   DropdownMenu,
   Input,
-  SkeletonList,
   IndicatorCard,
   Badge,
   GraphqlCodeBlock,
   RelativeLink,
+  useDestructivePrompt,
+  PageTitle,
 } from '@hasura/shared/ui';
 import { badgeSort } from './utils';
 import URLPreview from './URLPreview';
 import debounce from 'lodash/debounce';
 import { useDeleteRestEndpoints, useMetadata } from '@hasura/metadata/api';
-import { getConfirmation } from '@hasura/shared/utils';
 import Landing from './Landing';
 import { ExportOpenApiButton } from '../Form/ExportOpenAPI';
 
@@ -48,11 +47,15 @@ export const RestEndpointList: React.FC = () => {
     queryCollections: m.metadata?.query_collections,
   }));
 
-  const { deleteRestEndpoints } = useDeleteRestEndpoints();
+  const { mutateAsync: deleteRestEndpoints } = useDeleteRestEndpoints();
+  const destructivePrompt = useDestructivePrompt();
   const [selectedMethods, setSelectedMethods] = React.useState<string[]>([]);
 
-  const highlighted =
-    new URLSearchParams(location.search).get('highlight')?.split(',') || [];
+  const highlighted = React.useMemo(
+    () =>
+      new URLSearchParams(location.search).get('highlight')?.split(',') || [],
+    [location.search],
+  );
 
   const [search, setSearch] = React.useState('');
 
@@ -94,10 +97,6 @@ export const RestEndpointList: React.FC = () => {
     };
   }, [highlighted, restEndpoints, search, selectedMethods]);
 
-  if (isLoading) {
-    return <SkeletonList count={5} />;
-  }
-
   if (isError) {
     return (
       <IndicatorCard status="negative" showIcon>
@@ -120,25 +119,14 @@ export const RestEndpointList: React.FC = () => {
   };
 
   const onClickDelete = (name: string, request: string) => () => {
-    const confirmMessage = `This will delete the REST endpoint "${name}". Are you sure?`;
-    const isOk = getConfirmation(confirmMessage, true, name);
-    if (!isOk) {
-      return;
-    }
-
-    deleteRestEndpoints([name], {
-      onSuccess: () => {
-        hasuraToast({
-          type: 'success',
-          message: `Successfully deleted ${name} REST endpoint`,
-        });
-      },
-      onError: (error) => {
-        hasuraToast({
-          type: 'error',
-          message: `Error deleting ${name} REST endpoint: ${error}`,
-        });
-      },
+    destructivePrompt({
+      resourceName: name,
+      resourceType: 'REST endpoint',
+      destroyTerm: 'delete',
+      onConfirm: () =>
+        deleteRestEndpoints([name])
+          .then(() => true)
+          .catch(() => false),
     });
   };
 
@@ -152,18 +140,14 @@ export const RestEndpointList: React.FC = () => {
 
   return (
     <Analytics name="RestList" {...REDACT_EVERYTHING}>
-      <div className="p-4">
+      <div className="px-6 py-5">
         <Flex gap="2" align="center">
-          <Heading size="4">REST Endpoints</Heading>
+          <PageTitle>REST Endpoints</PageTitle>
           <Analytics
             name="restified-create-btn-from-list-page"
             passHtmlAttributesToChildren
           >
-            <Button
-              mode="primary"
-              size="sm"
-              onClick={() => navigate('/api/rest/create')}
-            >
+            <Button mode="primary" onClick={() => navigate('/api/rest/create')}>
               Create REST
             </Button>
           </Analytics>
@@ -222,6 +206,7 @@ export const RestEndpointList: React.FC = () => {
           </div>
         </Flex>
         <CardedTable
+          loading={isLoading}
           columns={[
             'DETAILS',
             'ENDPOINT',
@@ -294,6 +279,19 @@ export const RestEndpointList: React.FC = () => {
                 gap="2"
               >
                 <Analytics
+                  name="restified-edit-btn"
+                  passHtmlAttributesToChildren
+                >
+                  <Button
+                    mode="default"
+                    size="sm"
+                    leftIcon={FaEdit}
+                    onClick={onClickEdit(endpoint.endpoint.name)}
+                  >
+                    Edit
+                  </Button>
+                </Analytics>
+                <Analytics
                   name="restified-delete-btn"
                   passHtmlAttributesToChildren
                 >
@@ -310,19 +308,6 @@ export const RestEndpointList: React.FC = () => {
                     leftIcon={FaTimes}
                   >
                     Delete
-                  </Button>
-                </Analytics>
-                <Analytics
-                  name="restified-edit-btn"
-                  passHtmlAttributesToChildren
-                >
-                  <Button
-                    mode="default"
-                    size="sm"
-                    leftIcon={FaEdit}
-                    onClick={onClickEdit(endpoint.endpoint.name)}
-                  >
-                    Edit
                   </Button>
                 </Analytics>
               </Flex>,

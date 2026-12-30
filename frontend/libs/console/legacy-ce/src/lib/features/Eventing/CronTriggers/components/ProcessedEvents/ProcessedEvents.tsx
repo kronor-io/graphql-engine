@@ -1,10 +1,10 @@
 import React from 'react';
 import { usePagination } from '@hasura/shared/hooks';
-import useGetScheduledEvents from '../../hooks/useGetScheduledEvents';
 import { Analytics, REDACT_EVERYTHING } from '@hasura/shared/analytics';
 import EventsTable from '../../../components/EventsTable';
 import CronEventSubTable from '../CronEventSubTable';
 import { CronTrigger, ScheduledEvent } from '@hasura/shared/types';
+import { useGetScheduledEvents } from '@hasura/metadata/api';
 
 type Props = {
   currentTrigger: CronTrigger;
@@ -21,7 +21,7 @@ const ProcessedEvents: React.FC<Props> = ({ currentTrigger }) => {
     ],
   });
 
-  const { data: rows } = useGetScheduledEvents({
+  const { data: rows, isLoading } = useGetScheduledEvents({
     trigger_name: currentTrigger.name,
     type: 'cron',
     limit: paginationState.limit,
@@ -36,6 +36,7 @@ const ProcessedEvents: React.FC<Props> = ({ currentTrigger }) => {
       <div className="mt-6" data-test="event-filter-table">
         <EventsTable
           rows={rows ?? []}
+          isLoading={isLoading}
           paginationState={paginationState}
           setPaginationState={setPaginationState}
           columns={['id', 'status', 'scheduled_time', 'created_at', 'tries']}

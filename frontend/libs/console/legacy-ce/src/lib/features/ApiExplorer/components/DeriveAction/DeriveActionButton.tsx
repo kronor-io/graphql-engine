@@ -3,18 +3,21 @@ import {
   OperationDefinitionNode,
   OperationTypeNode,
   GraphQLSchema,
+  print,
 } from 'graphql';
-import { hasuraToast, DropdownMenu } from '@hasura/shared/ui';
+import {
+  hasuraToast,
+  DropdownMenu,
+  useHasuraAlert,
+  showErrorNotification,
+} from '@hasura/shared/ui';
 import { ToolbarButton } from '@graphiql/react';
 import { CiShare1 } from 'react-icons/ci';
 import { useNavigate } from 'react-router';
 import { trackGraphiQlToolbarButtonClick } from '../customAnalyticsEvents';
 import deriveAction from './utils';
-import {
-  getErrorMessage,
-  getConfirmation,
-  dataRoutes,
-} from '@hasura/shared/utils';
+import { useDataConnectorScalarReplacements } from './useDataConnectorScalarReplacements';
+import { dataRoutes } from '@hasura/shared/utils';
 import {
   getActionDefinitionSdl,
   getTypesSdl,
@@ -30,7 +33,9 @@ const label = 'Derive action for the given mutation';
 
 const DeriveActionButton = ({ operations, schema }: Props) => {
   const navigate = useNavigate();
+  const { hasuraConfirm } = useHasuraAlert();
   const [optionsOpen, setOptionsOpen] = useState(false);
+  const scalarReplacements = useDataConnectorScalarReplacements();
 
   const onRun = (operation: OperationDefinitionNode) => {
     if (!schema) return;
@@ -38,12 +43,16 @@ const DeriveActionButton = ({ operations, schema }: Props) => {
     let derivedOperationMetadata: ReturnType<typeof deriveAction>;
 
     try {
-      derivedOperationMetadata = deriveAction(operation, schema);
+      derivedOperationMetadata = deriveAction(
+        operation,
+        schema,
+        null,
+        scalarReplacements,
+      );
     } catch (e) {
-      hasuraToast({
-        type: 'error',
+      showErrorNotification({
         title: errorTitle,
-        message: getErrorMessage(e),
+        error: e,
       });
 
       return;
@@ -54,27 +63,43 @@ const DeriveActionButton = ({ operations, schema }: Props) => {
       types,
       variables: derivedVariables,
     } = derivedOperationMetadata;
-    if (derivedVariables && !derivedVariables.length) {
-      const ok = getConfirmation(
-        `Looks like your ${action.type} does not have variables. This means that the derived action will have no arguments.`,
+
+    const navigateToCreateAction = () => {
+      const typesSdl = getTypesSdl(types);
+
+      const actionsSdl = getActionDefinitionSdl(
+        action.name,
+        action.type,
+        action.arguments,
+        action.output_type,
       );
-      if (!ok) return;
+      navigate({
+        pathname: dataRoutes.createAction,
+        // the operation is persisted along with the created action, to
+        // generate handler code that delegates to it
+        search: `?action_sdl=${encodeURIComponent(
+          actionsSdl,
+        )}&types_sdl=${encodeURIComponent(
+          typesSdl,
+        )}&derived_operation=${encodeURIComponent(print(operation))}`,
+      });
+    };
+
+    if (derivedVariables && !derivedVariables.length) {
+      hasuraConfirm({
+        title: 'Derive action',
+        message: `Looks like your ${action.type} does not have variables. This means that the derived action will have no arguments.`,
+        confirmText: 'Continue',
+        onClose: ({ confirmed }) => {
+          if (confirmed) {
+            navigateToCreateAction();
+          }
+        },
+      });
+      return;
     }
 
-    const typesSdl = getTypesSdl(types);
-
-    const actionsSdl = getActionDefinitionSdl(
-      action.name,
-      action.type,
-      action.arguments,
-      action.output_type,
-    );
-    navigate({
-      pathname: dataRoutes.createAction,
-      search: `?action_sdl=${encodeURIComponent(
-        actionsSdl,
-      )}&types_sdl=${encodeURIComponent(typesSdl)}`,
-    });
+    navigateToCreateAction();
   };
 
   const handleClick = () => {

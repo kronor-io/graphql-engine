@@ -1,9 +1,14 @@
 import React, { useState } from 'react';
-import { Flex, Heading, Link } from '@radix-ui/themes';
-import { Button, CardedTable, Text } from '@hasura/shared/ui';
+import { Flex, Link } from '@radix-ui/themes';
+import {
+  Button,
+  CardedTable,
+  Text,
+  useDestructiveConfirm,
+  PageTitle,
+} from '@hasura/shared/ui';
 import { Analytics, REDACT_EVERYTHING } from '@hasura/shared/analytics';
 import AddDomain from './AddDomain';
-import { getConfirmation } from '@hasura/shared/utils';
 import { useMetadata, useDeleteInsecureDomain } from '@hasura/metadata/api';
 
 const InsecureDomains: React.FC = () => {
@@ -11,20 +16,25 @@ const InsecureDomains: React.FC = () => {
   const { data: insecureDomains } = useMetadata(
     (m) => m.metadata.network?.tls_allowlist,
   );
-  const deleteInsecureDomain = useDeleteInsecureDomain();
+  const { mutateAsync: deleteInsecureDomain } = useDeleteInsecureDomain();
+  const destructiveConfirm = useDestructiveConfirm();
 
   const handleDeleteDomain = (host: string, port?: string) => {
-    const confirmMessage = `This will permanently delete the domain.`;
-    const isOk = getConfirmation(confirmMessage);
-    if (isOk) {
-      deleteInsecureDomain(host, port);
-    }
+    destructiveConfirm({
+      resourceName: port ? `${host}:${port}` : host,
+      resourceType: 'insecure domain',
+      destroyTerm: 'delete',
+      onConfirm: () =>
+        deleteInsecureDomain({ host, port })
+          .then(() => true)
+          .catch(() => false),
+    });
   };
 
   return (
     <Analytics name="InsecureDomains" {...REDACT_EVERYTHING}>
-      <Flex className="p-4" gap="4" direction="column">
-        <Heading size="6"> Insecure TLS Allow List </Heading>
+      <Flex className="px-6 py-5" gap="4" direction="column">
+        <PageTitle>Insecure TLS Allow List</PageTitle>
         <Text as="p">
           Allow your HTTPS integrations (Actions, Event Triggers, Cron
           Triggers,etc) to use self-signed certificates. For more information
@@ -71,13 +81,15 @@ const InsecureDomains: React.FC = () => {
           }
         />
         {!toggle ? (
-          <Button
-            mode="default"
-            data-test="add-insecure-domain"
-            onClick={() => setToggle(true)}
-          >
-            Add Domain
-          </Button>
+          <div>
+            <Button
+              mode="default"
+              data-test="add-insecure-domain"
+              onClick={() => setToggle(true)}
+            >
+              Add Domain
+            </Button>
+          </div>
         ) : (
           <AddDomain setToggle={() => setToggle(false)} />
         )}

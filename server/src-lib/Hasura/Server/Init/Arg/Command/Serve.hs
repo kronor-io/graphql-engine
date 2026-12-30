@@ -90,6 +90,7 @@ module Hasura.Server.Init.Arg.Command.Serve
     webSocketMessageRateLimitOption,
     webSocketMessageRateLimitWindowOption,
     logMaskedVariablesOption,
+    logMaskedPreparedArgumentsOption,
     enableRelayOption,
     remoteSchemaHealingIntervalOption,
 
@@ -209,6 +210,7 @@ serveCommandParser =
     <*> parseWebSocketMessageRateLimit
     <*> parseWebSocketMessageRateLimitWindow
     <*> parseLogMaskedVariables
+    <*> parseLogMaskedPreparedArguments
     <*> parseEnableRelay
     <*> parseRemoteSchemaHealingInterval
 
@@ -520,6 +522,7 @@ unAuthRoleOption =
       Config._helpMessage =
         "Unauthorized role, used when admin-secret is not sent in admin-secret only mode "
           ++ "or \"Authorization\" header is absent in JWT mode"
+          ++ " or admin-secret authentication is disabled without an auth hook or JWT"
     }
 
 parseCorsConfig :: Opt.Parser (Maybe Cors.CorsConfig)
@@ -1744,7 +1747,26 @@ logMaskedVariablesOption =
       Config._helpMessage =
         "Comma separated list of variable names to mask in query logs "
           <> "(default: none). When set, the values of these variables will be "
-          <> "replaced with \"[MASKED]\" in query-log output."
+          <> "replaced with \"[MASKED]\" in query, HTTP and WebSocket logs and REST request span names."
+    }
+
+parseLogMaskedPreparedArguments :: Opt.Parser (Maybe Server.Logging.LogMaskedPreparedArguments)
+parseLogMaskedPreparedArguments =
+  Opt.optional
+    $ Opt.option
+      (Opt.eitherReader Env.fromEnv)
+      ( Opt.long "log-masked-prepared-arguments"
+          <> Opt.help (Config._helpMessage logMaskedPreparedArgumentsOption)
+      )
+
+logMaskedPreparedArgumentsOption :: Config.Option Server.Logging.LogMaskedPreparedArguments
+logMaskedPreparedArgumentsOption =
+  Config.Option
+    { Config._default = Server.Logging.LogMaskedPreparedArgumentsDisabled,
+      Config._envVar = "HASURA_GRAPHQL_REDACT_PREPARED_ARGUMENTS_IN_LOGS",
+      Config._helpMessage =
+        "Mask Postgres prepared argument values in logs "
+          <> "(default: false). When true, each value is replaced with \"[MASKED]\"."
     }
 
 parseRemoteSchemaHealingInterval :: Opt.Parser (Maybe Config.OptionalInterval)
@@ -1892,6 +1914,7 @@ serveCmdFooter =
         Config.optionPP webSocketMessageRateLimitOption,
         Config.optionPP webSocketMessageRateLimitWindowOption,
         Config.optionPP logMaskedVariablesOption,
+        Config.optionPP logMaskedPreparedArgumentsOption,
         Config.optionPP enableRelayOption,
         Config.optionPP remoteSchemaHealingIntervalOption
       ]

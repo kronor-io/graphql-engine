@@ -47,11 +47,11 @@ import Language.GraphQL.Draft.Syntax qualified as G
 
 {-# INLINE orderByOperator #-}
 orderByOperator ::
-  forall b n.
-  (BackendSchema b, P.IsParse n) =>
+  forall b.
+  (BackendSchema b) =>
   NamingCase ->
   SourceInfo b ->
-  Parser 'Both n (Maybe (BasicOrderType b, NullsOrderType b))
+  Parser 'Both (Maybe (BasicOrderType b, NullsOrderType b))
 orderByOperator tCase sourceInfo = case tCase of
   HasuraCase -> orderByOperatorsHasuraCase @b sourceInfo
   GraphqlCase -> orderByOperatorsGraphqlCase @b sourceInfo
@@ -61,23 +61,23 @@ orderByOperator tCase sourceInfo = case tCase of
 -- objects] in Hasura.GraphQL.Schema.TableFields.
 --
 -- The parsers are lazy: they may be knot-tied.
-data OrderByEntry b n
+data OrderByEntry b
   = -- | a scalar column, ordered by the ordering operator
     OBColumn
   | -- | an object relationship, with its name, target table and the target's
     -- order by expression
-    OBObjectRelationship G.Name (TableInfo b) ~(Parser 'Input n [IR.AnnotatedOrderByItemG b (IR.UnpreparedValue b)])
+    OBObjectRelationship G.Name (TableInfo b) ~(Parser 'Input [IR.AnnotatedOrderByItemG b (IR.UnpreparedValue b)])
   | -- | an array relationship, with the name of its aggregate field, target
     -- table and the target's aggregate order by expression
-    OBArrayRelationship G.Name (TableInfo b) ~(Parser 'Input n [IR.OrderByItemG b (IR.AnnotatedAggregateOrderBy b (IR.UnpreparedValue b))])
+    OBArrayRelationship G.Name (TableInfo b) ~(Parser 'Input [IR.OrderByItemG b (IR.AnnotatedAggregateOrderBy b (IR.UnpreparedValue b))])
   | -- | a computed field that returns a scalar, with its name
     OBComputedScalar G.Name
   | -- | a computed field that returns rows of a table, with the name of its
     -- aggregate field, the table and its aggregate order by expression
-    OBComputedTable G.Name (TableInfo b) ~(Parser 'Input n [IR.OrderByItemG b (IR.AnnotatedAggregateOrderBy b (IR.UnpreparedValue b))])
+    OBComputedTable G.Name (TableInfo b) ~(Parser 'Input [IR.OrderByItemG b (IR.AnnotatedAggregateOrderBy b (IR.UnpreparedValue b))])
   | -- | a nested object column, with its name and the order by expression of
     -- its logical model
-    OBNestedObject G.Name ~(Parser 'Input n [IR.AnnotatedOrderByItemG b (IR.UnpreparedValue b)])
+    OBNestedObject G.Name ~(Parser 'Input [IR.AnnotatedOrderByItemG b (IR.UnpreparedValue b)])
 
 -- | Corresponds to an object type for an order by.
 --
@@ -93,15 +93,15 @@ data OrderByEntry b n
 -- The order by expression of a table or logical model, from its fields. See
 -- Note [Data-driven table input objects] in Hasura.GraphQL.Schema.TableFields.
 orderByObject ::
-  forall b r m n.
-  (MonadBuildSchema b r m n) =>
+  forall b r m.
+  (MonadBuildSchema b r m) =>
   G.Name ->
   G.Description ->
   FieldInfoMap (FieldInfo b) ->
   -- | whether a field can be part of the object
   (FieldInfo b -> Bool) ->
   Maybe (SelPermInfo b) ->
-  SchemaT r m (Parser 'Input n [IR.AnnotatedOrderByItemG b (IR.UnpreparedValue b)])
+  SchemaT r m (Parser 'Input [IR.AnnotatedOrderByItemG b (IR.UnpreparedValue b)])
 orderByObject name description fieldInfoMap includeField selectPermissions = do
   roleName <- retrieve scRole
   sourceInfo :: SourceInfo b <- asks getter
@@ -180,13 +180,13 @@ orderByObject name description fieldInfoMap includeField selectPermissions = do
 -- | The entry of a field of a table or logical model in its order by
 -- expression, if it has one.
 orderByEntry ::
-  forall b r m n.
-  (MonadBuildSchema b r m n) =>
+  forall b r m.
+  (MonadBuildSchema b r m) =>
   SourceInfo b ->
   NamingCase ->
   Maybe (SelPermInfo b) ->
   FieldInfo b ->
-  SchemaT r m (Maybe (Either ((), OrderByEntry b n) (OrderByEntry b n)))
+  SchemaT r m (Maybe (Either ((), OrderByEntry b) (OrderByEntry b)))
 orderByEntry sourceInfo tCase selectPermissions fieldInfo = runMaybeT $ do
   _ <- hoistMaybe selectPermissions
   roleName <- retrieve scRole
@@ -196,7 +196,7 @@ orderByEntry sourceInfo tCase selectPermissions fieldInfo = runMaybeT $ do
       logicalModelInfo <-
         HashMap.lookup _noiType (_siLogicalModels sourceInfo)
           `onNothing` throw500 ("Logical model " <> _noiType <<> " not found in source " <>> (_siName sourceInfo))
-      Right . OBNestedObject _noiName <$> lift (logicalModelOrderByExp @b @r @m @n logicalModelInfo)
+      Right . OBNestedObject _noiName <$> lift (logicalModelOrderByExp @b @r @m logicalModelInfo)
     FIColumn (SCIArrayColumn _) -> empty
     FIRelationship relationshipInfo -> do
       case riTarget relationshipInfo of
@@ -239,11 +239,11 @@ orderByEntry sourceInfo tCase selectPermissions fieldInfo = runMaybeT $ do
 -- `<table>_order_by` will be an empty input object. In such a case,
 -- we can avoid exposing the `order_by` argument.
 logicalModelOrderByExp ::
-  forall b r m n.
-  ( MonadBuildSchema b r m n
+  forall b r m.
+  ( MonadBuildSchema b r m
   ) =>
   LogicalModelInfo b ->
-  SchemaT r m (Parser 'Input n [IR.AnnotatedOrderByItemG b (IR.UnpreparedValue b)])
+  SchemaT r m (Parser 'Input [IR.AnnotatedOrderByItemG b (IR.UnpreparedValue b)])
 logicalModelOrderByExp logicalModel = do
   roleName <- retrieve scRole
   sourceInfo :: SourceInfo b <- asks getter
@@ -272,10 +272,10 @@ logicalModelOrderByExp logicalModel = do
 -- >   obj-rel: <remote-table>_order_by
 -- > }
 tableOrderByExp ::
-  forall b r m n.
-  (MonadBuildSchema b r m n) =>
+  forall b r m.
+  (MonadBuildSchema b r m) =>
   TableInfo b ->
-  SchemaT r m (Parser 'Input n [IR.AnnotatedOrderByItemG b (IR.UnpreparedValue b)])
+  SchemaT r m (Parser 'Input [IR.AnnotatedOrderByItemG b (IR.UnpreparedValue b)])
 tableOrderByExp tableInfo = do
   roleName <- retrieve scRole
   tableGQLName <- getTableIdentifierName tableInfo
@@ -301,11 +301,11 @@ newtype OrderByOperator b = OrderByOperator (Maybe (BasicOrderType b, NullsOrder
 -- | 'orderByOperator', built once per role and source rather than for every
 -- field that orders by a column.
 sharedOrderByOperator ::
-  forall b r m n.
-  (MonadBuildSchema b r m n) =>
+  forall b r m.
+  (MonadBuildSchema b r m) =>
   SourceInfo b ->
   NamingCase ->
-  SchemaT r m (Parser 'Both n (OrderByOperator b))
+  SchemaT r m (Parser 'Both (OrderByOperator b))
 sharedOrderByOperator sourceInfo tCase =
   P.memoizeOn 'sharedOrderByOperator (_siName sourceInfo) $ pure $ OrderByOperator @b <$> orderByOperator @b tCase sourceInfo
 
@@ -337,11 +337,11 @@ data AggregateOperatorKind b
 -- are built for introspection, lazily; see Note [Data-driven table input
 -- objects] in Hasura.GraphQL.Schema.TableFields.
 orderByAggregation ::
-  forall b r m n.
-  (MonadBuildSchema b r m n) =>
+  forall b r m.
+  (MonadBuildSchema b r m) =>
   SourceInfo b ->
   TableInfo b ->
-  SchemaT r m (Parser 'Input n [IR.OrderByItemG b (IR.AnnotatedAggregateOrderBy b (IR.UnpreparedValue b))])
+  SchemaT r m (Parser 'Input [IR.OrderByItemG b (IR.AnnotatedAggregateOrderBy b (IR.UnpreparedValue b))])
 orderByAggregation sourceInfo tableInfo = P.memoizeOn 'orderByAggregation (_siName sourceInfo, tableName) do
   -- WIP NOTE
   -- there is heavy duplication between this and Select.tableAggregationFields
@@ -427,25 +427,25 @@ orderByAggregation sourceInfo tableInfo = P.memoizeOn 'orderByAggregation (_siNa
     tableName = tableInfoName tableInfo
 
 orderByOperatorsHasuraCase ::
-  forall b n.
-  (BackendSchema b, P.IsParse n) =>
+  forall b.
+  (BackendSchema b) =>
   SourceInfo b ->
-  Parser 'Both n (Maybe (BasicOrderType b, NullsOrderType b))
+  Parser 'Both (Maybe (BasicOrderType b, NullsOrderType b))
 orderByOperatorsHasuraCase = orderByOperator' @b HasuraCase
 
 orderByOperatorsGraphqlCase ::
-  forall b n.
-  (BackendSchema b, P.IsParse n) =>
+  forall b.
+  (BackendSchema b) =>
   SourceInfo b ->
-  Parser 'Both n (Maybe (BasicOrderType b, NullsOrderType b))
+  Parser 'Both (Maybe (BasicOrderType b, NullsOrderType b))
 orderByOperatorsGraphqlCase = orderByOperator' @b GraphqlCase
 
 orderByOperator' ::
-  forall b n.
-  (BackendSchema b, P.IsParse n) =>
+  forall b.
+  (BackendSchema b) =>
   NamingCase ->
   SourceInfo b ->
-  Parser 'Both n (Maybe (BasicOrderType b, NullsOrderType b))
+  Parser 'Both (Maybe (BasicOrderType b, NullsOrderType b))
 orderByOperator' tCase sourceInfo =
   let (sourcePrefix, orderOperators) = orderByOperators @b sourceInfo tCase
    in P.nullable $ P.enum (applyTypeNameCaseCust tCase sourcePrefix) (Just "column ordering options") $ orderOperators

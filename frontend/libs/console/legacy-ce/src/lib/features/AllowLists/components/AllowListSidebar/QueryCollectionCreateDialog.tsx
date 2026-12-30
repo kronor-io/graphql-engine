@@ -8,6 +8,7 @@ import {
   InputField,
   useConsoleForm,
   DialogFooter,
+  showErrorNotification,
 } from '@hasura/shared/ui';
 
 interface QueryCollectionCreateDialogProps {
@@ -33,7 +34,11 @@ export const QueryCollectionCreateDialog: React.FC<
   const name = watch('name');
 
   return (
-    <Form onSubmit={() => {}}>
+    <Form
+      onSubmit={() => {
+        /* noop */
+      }}
+    >
       <Dialog title="Create Collection" onClose={onClose}>
         <>
           <Analytics name="AllowList" {...REDACT_EVERYTHING}>
@@ -72,10 +77,9 @@ export const QueryCollectionCreateDialog: React.FC<
                         type: 'manual',
                         message: (error as Error).message,
                       });
-                      hasuraToast({
-                        type: 'error',
+                      showErrorNotification({
                         title: 'Collection creation failed',
-                        message: (error as Error).message,
+                        error,
                       });
                     },
                   },

@@ -7,7 +7,7 @@ module Hasura.GraphQL.Schema
   )
 where
 
-import Control.Concurrent.Extended (concurrentlyEIO, forConcurrentlyEIO)
+import Control.Concurrent.Extended (concurrentlyEIO, forBoundedConcurrentlyEIO, getNumCapabilities)
 import Control.Concurrent.STM qualified as STM
 import Control.Exception (evaluate)
 import Control.Lens hiding (contexts)
@@ -37,7 +37,6 @@ import Hasura.GraphQL.Schema.Introspect
 import Hasura.GraphQL.Schema.Parser
   ( FieldParser,
     Kind (..),
-    MonadParse,
     Parser,
     Schema,
   )
@@ -168,10 +167,15 @@ buildGQLContext
         allLogicalModelRoles = Set.fromList $ getLogicalModelRoles =<< HashMap.elems sources
         allRoles = actionRoles <> allTableRoles <> allLogicalModelRoles
 
-    -- Build role contexts in parallel. We'd prefer deterministic parallelism
-    -- but that isn't really acheivable (see mono #3829). NOTE: the admin role
-    -- will still be a bottleneck here, even on huge_schema which has many
-    -- roles.
+    -- With Relay enabled, build role contexts in parallel, with one role per
+    -- capability at a time. We'd prefer deterministic parallelism but that isn't
+    -- really acheivable (see mono #3829). NOTE: the admin role will still be a
+    -- bottleneck here, even on huge_schema which has many roles.
+    --
+    -- With Relay disabled, we deliberately build one role at a time instead, to
+    -- bound the memory held at the peak of a rebuild: see Note [Building role
+    -- parsers lazily].
+    capabilities <- liftIO getNumCapabilities
     -- See Note [Sharing comparison expressions between roles] in
     -- Hasura.GraphQL.Schema.BoolExp
     sharedComparisons <-
@@ -198,7 +202,7 @@ buildGQLContext
         then do
           contexts <-
             fmap HashMap.fromList
-              $ forConcurrentlyEIO 10 (Set.toList allRoles)
+              $ forBoundedConcurrentlyEIO capabilities (Set.toList allRoles)
               $ \role ->
                 (role,)
                   <$> concurrentlyEIO
@@ -686,12 +690,14 @@ buildRoleContextFrom initialParsers checks sharedComparisons options sources rem
           )
           role
           sharedComparisons
+      -- See Note [Sharing the backend-only schema]
+      separateBackendSchema = needsSeparateBackendSchema role sources
   runMemoizeTFrom initialParsers $ do
     -- build all sources (`apolloFedTableParsers` contains all the parsers and
     -- type names, which are eligible for the `_Entity` Union)
     (sourcesQueryFields, sourcesMutationFrontendFields, sourcesMutationBackendFields, sourcesSubscriptionFields, apolloFedTableParsers) <-
       fmap mconcat $ for (toList sources) \sourceInfo ->
-        AB.dispatchAnyBackend @BackendSchema sourceInfo $ buildSource schemaContext schemaOptions
+        AB.dispatchAnyBackend @BackendSchema sourceInfo $ buildSource schemaContext schemaOptions separateBackendSchema
 
     -- build all actions
     -- we use the source context due to how async query relationships are implemented
@@ -717,13 +723,17 @@ buildRoleContextFrom initialParsers checks sharedComparisons options sources rem
     mutationParserFrontend <-
       buildMutationParser sourcesMutationFrontendFields remotesMutationFields actionsMutationFields
     mutationParserBackend <-
-      buildMutationParser sourcesMutationBackendFields remotesMutationFields actionsMutationFields
+      if separateBackendSchema
+        then buildMutationParser sourcesMutationBackendFields remotesMutationFields actionsMutationFields
+        else pure mutationParserFrontend
     subscriptionParser <-
       buildSubscriptionParser sourcesSubscriptionFields remotesSubscriptionFields actionsSubscriptionFields
     queryParserFrontend <-
       buildQueryParser sourcesQueryFields apolloQueryFields remotesQueryFields actionsQueryFields mutationParserFrontend subscriptionParser
     queryParserBackend <-
-      buildQueryParser sourcesQueryFields apolloQueryFields remotesQueryFields actionsQueryFields mutationParserBackend subscriptionParser
+      if separateBackendSchema
+        then buildQueryParser sourcesQueryFields apolloQueryFields remotesQueryFields actionsQueryFields mutationParserBackend subscriptionParser
+        else pure queryParserFrontend
 
     -- In order to catch errors early, we attempt to generate the data
     -- required for introspection, which ends up doing a few correctness
@@ -755,7 +765,7 @@ buildRoleContextFrom initialParsers checks sharedComparisons options sources rem
               else G.SchemaIntrospection mempty
           Just _ -> result
 
-    when (checks == CheckSchema)
+    when (checks == CheckSchema && separateBackendSchema)
       $ void
       . throwOnConflictingDefinitions
       $ buildIntrospectionSchema
@@ -774,11 +784,14 @@ buildRoleContextFrom initialParsers checks sharedComparisons options sources rem
             (finalizeParser <$> mutationParserFrontend)
             (finalizeParser <$> subscriptionParser)
         !backendContext =
-          GQLContext
-            (finalizeParser queryParserBackend)
-            queryRootFieldNamesBackend
-            (finalizeParser <$> mutationParserBackend)
-            (finalizeParser <$> subscriptionParser)
+          if separateBackendSchema
+            then
+              GQLContext
+                (finalizeParser queryParserBackend)
+                queryRootFieldNamesBackend
+                (finalizeParser <$> mutationParserBackend)
+                (finalizeParser <$> subscriptionParser)
+            else frontendContext
 
     pure
       ( RoleContext frontendContext $ Just backendContext,
@@ -791,16 +804,18 @@ buildRoleContextFrom initialParsers checks sharedComparisons options sources rem
       (BackendSchema b) =>
       SchemaContext ->
       SchemaOptions ->
+      -- whether to build separate backend-only mutation fields
+      Bool ->
       SourceInfo b ->
       MemoizeT
         m
-        ( [FieldParser P.Parse (NamespacedField (QueryRootField UnpreparedValue))], -- query fields
-          [FieldParser P.Parse (NamespacedField (MutationRootField UnpreparedValue))], -- mutation backend fields
-          [FieldParser P.Parse (NamespacedField (MutationRootField UnpreparedValue))], -- mutation frontend fields
-          [FieldParser P.Parse (NamespacedField (QueryRootField UnpreparedValue))], -- subscription fields
-          [(G.Name, Parser 'Output P.Parse (ApolloFederationParserFunction P.Parse))] -- apollo federation tables
+        ( [FieldParser (NamespacedField (QueryRootField UnpreparedValue))], -- query fields
+          [FieldParser (NamespacedField (MutationRootField UnpreparedValue))], -- mutation backend fields
+          [FieldParser (NamespacedField (MutationRootField UnpreparedValue))], -- mutation frontend fields
+          [FieldParser (NamespacedField (QueryRootField UnpreparedValue))], -- subscription fields
+          [(G.Name, Parser 'Output ApolloFederationParserFunction)] -- apollo federation tables
         )
-    buildSource schemaContext schemaOptions sourceInfo@(SourceInfo {..}) =
+    buildSource schemaContext schemaOptions separateBackendFields sourceInfo@(SourceInfo {..}) =
       runSourceSchema schemaContext schemaOptions sourceInfo do
         let validFunctions = takeValidFunctions _siFunctions
             validNativeQueries = takeValidNativeQueries _siNativeQueries
@@ -810,6 +825,11 @@ buildRoleContextFrom initialParsers checks sharedComparisons options sources rem
             makeTypename = SC._rscTypeNames _siCustomization
         (uncustomizedQueryRootFields, uncustomizedSubscriptionRootFields, apolloFedTableParsers) <-
           buildQueryAndSubscriptionFields mkRootFieldName sourceInfo validTables validFunctions validNativeQueries validStoredProcedures
+        mutationFrontendFields <- buildMutationFields mkRootFieldName frontendScenario sourceInfo validTables validFunctions
+        mutationBackendFields <-
+          if separateBackendFields
+            then buildMutationFields mkRootFieldName backendScenario sourceInfo validTables validFunctions
+            else pure mutationFrontendFields
         (,,,,apolloFedTableParsers)
           <$> customizeFields
             _siCustomization
@@ -818,11 +838,11 @@ buildRoleContextFrom initialParsers checks sharedComparisons options sources rem
           <*> customizeFields
             _siCustomization
             (makeTypename <> MkTypename (<> Name.__mutation_frontend))
-            (buildMutationFields mkRootFieldName Frontend sourceInfo validTables validFunctions)
+            (pure mutationFrontendFields)
           <*> customizeFields
             _siCustomization
             (makeTypename <> MkTypename (<> Name.__mutation_backend))
-            (buildMutationFields mkRootFieldName Backend sourceInfo validTables validFunctions)
+            (pure mutationBackendFields)
           <*> customizeFields
             _siCustomization
             (makeTypename <> MkTypename (<> Name.__subscription))
@@ -851,13 +871,15 @@ buildRelayRoleContext options sources actions customTypes role expFeatures = do
           ignoreRemoteRelationship
           role
           mempty
+      -- See Note [Sharing the backend-only schema]
+      separateBackendSchema = needsSeparateBackendSchema role sources
   runMemoizeT do
     -- build all sources, and the node root
     (node, fieldsList) <- do
       node <- fmap NotNamespaced <$> nodeField sources schemaContext schemaOptions
       fieldsList <-
         for (toList sources) \sourceInfo ->
-          AB.dispatchAnyBackend @BackendSchema sourceInfo (buildSource schemaContext schemaOptions)
+          AB.dispatchAnyBackend @BackendSchema sourceInfo (buildSource schemaContext schemaOptions separateBackendSchema)
       pure (node, fieldsList)
 
     let (queryFields, mutationFrontendFields, mutationBackendFields, subscriptionFields) = mconcat fieldsList
@@ -876,13 +898,17 @@ buildRelayRoleContext options sources actions customTypes role expFeatures = do
     mutationParserFrontend <-
       buildMutationParser mutationFrontendFields mempty actionsMutationFields
     mutationParserBackend <-
-      buildMutationParser mutationBackendFields mempty actionsMutationFields
+      if separateBackendSchema
+        then buildMutationParser mutationBackendFields mempty actionsMutationFields
+        else pure mutationParserFrontend
     subscriptionParser <-
       buildSubscriptionParser allSubscriptionFields [] []
     queryParserFrontend <-
       queryWithIntrospectionHelper allQueryFields mutationParserFrontend subscriptionParser
     queryParserBackend <-
-      queryWithIntrospectionHelper allQueryFields mutationParserBackend subscriptionParser
+      if separateBackendSchema
+        then queryWithIntrospectionHelper allQueryFields mutationParserBackend subscriptionParser
+        else pure queryParserFrontend
 
     -- In order to catch errors early, we attempt to generate the data
     -- required for introspection, which ends up doing a few correctness
@@ -893,7 +919,8 @@ buildRelayRoleContext options sources actions customTypes role expFeatures = do
         (P.parserType queryParserBackend)
         (P.parserType <$> mutationParserBackend)
         (P.parserType <$> subscriptionParser)
-    void
+    when separateBackendSchema
+      $ void
       . throwOnConflictingDefinitions
       $ buildIntrospectionSchema
         (P.parserType queryParserFrontend)
@@ -909,11 +936,14 @@ buildRelayRoleContext options sources actions customTypes role expFeatures = do
             (finalizeParser <$> mutationParserFrontend)
             (finalizeParser <$> subscriptionParser)
         backendContext =
-          GQLContext
-            (finalizeParser queryParserBackend)
-            relayBackendFieldNames
-            (finalizeParser <$> mutationParserBackend)
-            (finalizeParser <$> subscriptionParser)
+          if separateBackendSchema
+            then
+              GQLContext
+                (finalizeParser queryParserBackend)
+                relayBackendFieldNames
+                (finalizeParser <$> mutationParserBackend)
+                (finalizeParser <$> subscriptionParser)
+            else frontendContext
 
     pure $ RoleContext frontendContext $ Just backendContext
   where
@@ -922,15 +952,17 @@ buildRelayRoleContext options sources actions customTypes role expFeatures = do
       (BackendSchema b) =>
       SchemaContext ->
       SchemaOptions ->
+      -- whether to build separate backend-only mutation fields
+      Bool ->
       SourceInfo b ->
       MemoizeT
         m
-        ( [FieldParser P.Parse (NamespacedField (QueryRootField UnpreparedValue))],
-          [FieldParser P.Parse (NamespacedField (MutationRootField UnpreparedValue))],
-          [FieldParser P.Parse (NamespacedField (MutationRootField UnpreparedValue))],
-          [FieldParser P.Parse (NamespacedField (QueryRootField UnpreparedValue))]
+        ( [FieldParser (NamespacedField (QueryRootField UnpreparedValue))],
+          [FieldParser (NamespacedField (MutationRootField UnpreparedValue))],
+          [FieldParser (NamespacedField (MutationRootField UnpreparedValue))],
+          [FieldParser (NamespacedField (QueryRootField UnpreparedValue))]
         )
-    buildSource schemaContext schemaOptions sourceInfo@(SourceInfo {..}) = do
+    buildSource schemaContext schemaOptions separateBackendFields sourceInfo@(SourceInfo {..}) = do
       runSourceSchema schemaContext schemaOptions sourceInfo do
         let validFunctions = takeValidFunctions _siFunctions
             validTables = takeValidTables _siTables
@@ -938,6 +970,11 @@ buildRelayRoleContext options sources actions customTypes role expFeatures = do
             makeTypename = SC._rscTypeNames _siCustomization
         (uncustomizedQueryRootFields, uncustomizedSubscriptionRootFields) <-
           buildRelayQueryAndSubscriptionFields mkRootFieldName sourceInfo validTables validFunctions
+        mutationFrontendFields <- buildMutationFields mkRootFieldName frontendScenario sourceInfo validTables validFunctions
+        mutationBackendFields <-
+          if separateBackendFields
+            then buildMutationFields mkRootFieldName backendScenario sourceInfo validTables validFunctions
+            else pure mutationFrontendFields
         (,,,)
           <$> customizeFields
             _siCustomization
@@ -946,15 +983,57 @@ buildRelayRoleContext options sources actions customTypes role expFeatures = do
           <*> customizeFields
             _siCustomization
             (makeTypename <> MkTypename (<> Name.__mutation_frontend))
-            (buildMutationFields mkRootFieldName Frontend sourceInfo validTables validFunctions)
+            (pure mutationFrontendFields)
           <*> customizeFields
             _siCustomization
             (makeTypename <> MkTypename (<> Name.__mutation_backend))
-            (buildMutationFields mkRootFieldName Backend sourceInfo validTables validFunctions)
+            (pure mutationBackendFields)
           <*> customizeFields
             _siCustomization
             (makeTypename <> MkTypename (<> Name.__subscription))
             (pure uncustomizedSubscriptionRootFields)
+
+-- | Whether the given role needs a separate schema for sessions that are
+-- allowed to use backend-only permissions.
+--
+-- See Note [Sharing the backend-only schema]
+needsSeparateBackendSchema :: RoleName -> SourceCache -> Bool
+needsSeparateBackendSchema role =
+  any \sourceInfo -> AB.dispatchAnyBackend @BackendSchema sourceInfo sourceNeedsSeparateBackendSchema
+  where
+    sourceNeedsSeparateBackendSchema :: forall b. SourceInfo b -> Bool
+    sourceNeedsSeparateBackendSchema SourceInfo {..} =
+      -- with a root field namespace, the namespace types of the two
+      -- schemas have different names (see 'Name.__mutation_backend')
+      --
+      -- TODO: this is more conservative than needed. When the role has no
+      -- mutation root field in a namespaced source (e.g. a role with only
+      -- select permissions), 'customizeNamespace' adds no namespace type for
+      -- its mutations, so the two schemas are still the same and could be
+      -- shared. Checking for that would mean mirroring here which permissions
+      -- give rise to mutation root fields, so only worth it if many roles of
+      -- projects with namespaced sources are read-only.
+      isJust (_rscRootNamespace _siCustomization)
+        || any (hasBackendOnlyPermission . getRolePermInfo role) _siTables
+
+{- Note [Sharing the backend-only schema]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Every role gets two GraphQL contexts: one for normal sessions ("frontend") and
+one for sessions that are allowed to use backend-only permissions ("backend"),
+see Note [Backend only permissions] and 'makeGQLContext'. The two only differ
+in the insert, update and delete root fields of backend-only permissions, which
+'guardBackendOnly' leaves out of the frontend schema. 'Scenario' is abstract, so
+that is the only place where the schemas can diverge, and
+'hasBackendOnlyPermission' tells whether it can leave out anything for a role.
+
+When a role has no backend-only permission at all, the two schemas are the
+same, so we build the mutation fields, the root parsers and the introspection
+check only once, and use the same 'GQLContext' for both. This saves CPU time
+and memory for every role whenever a schema is built.
+
+We only share when no source has a root field namespace: the namespace object
+types are named differently in the two schemas.
+-}
 
 -- | Builds the schema context for unauthenticated users.
 --
@@ -1041,10 +1120,10 @@ buildAndValidateRemoteSchemas ::
     MonadIO m
   ) =>
   HashMap RemoteSchemaName (RemoteSchemaCtx, MetadataObject) ->
-  [FieldParser P.Parse (NamespacedField (QueryRootField UnpreparedValue))] -> -- Sources query fields
-  [FieldParser P.Parse (NamespacedField (MutationRootField UnpreparedValue))] -> -- Sources mutation fields
-  [FieldParser P.Parse (QueryRootField UnpreparedValue)] -> -- Action query fields
-  [FieldParser P.Parse (MutationRootField UnpreparedValue)] -> -- Action mutation fields
+  [FieldParser (NamespacedField (QueryRootField UnpreparedValue))] -> -- Sources query fields
+  [FieldParser (NamespacedField (MutationRootField UnpreparedValue))] -> -- Sources mutation fields
+  [FieldParser (QueryRootField UnpreparedValue)] -> -- Action query fields
+  [FieldParser (MutationRootField UnpreparedValue)] -> -- Action mutation fields
   RoleName ->
   Options.RemoteSchemaPermissions ->
   SchemaT
@@ -1054,7 +1133,7 @@ buildAndValidateRemoteSchemas ::
       CustomizeRemoteFieldName
     )
     (MemoizeT m)
-    ([(RemoteSchemaName, RemoteSchemaParser P.Parse)], HashSet InconsistentMetadata)
+    ([(RemoteSchemaName, RemoteSchemaParser)], HashSet InconsistentMetadata)
 buildAndValidateRemoteSchemas remotes sourcesQueryFields sourcesMutationFields actionQueryFields actionMutationFields role remoteSchemaPermsCtx =
   runWriterT $ foldlM step [] (HashMap.elems remotes)
   where
@@ -1127,7 +1206,7 @@ buildRemoteSchemaParser ::
       CustomizeRemoteFieldName
     )
     (MemoizeT m)
-    (Maybe (RemoteSchemaParser P.Parse))
+    (Maybe RemoteSchemaParser)
 buildRemoteSchemaParser remoteSchemaPermsCtx roleName context = do
   let maybeIntrospection = getIntrospectionResult remoteSchemaPermsCtx roleName context
   for maybeIntrospection \introspection -> do
@@ -1143,8 +1222,8 @@ buildRemoteSchemaParser remoteSchemaPermsCtx roleName context = do
 --   so a tuple of array of field parsers corresponding to query field parsers and
 --   subscription field parsers.
 buildQueryAndSubscriptionFields ::
-  forall b r m n.
-  (MonadBuildSchema b r m n) =>
+  forall b r m.
+  (MonadBuildSchema b r m) =>
   MkRootFieldName ->
   SourceInfo b ->
   TableCache b ->
@@ -1154,9 +1233,9 @@ buildQueryAndSubscriptionFields ::
   SchemaT
     r
     m
-    ( [P.FieldParser n (QueryRootField UnpreparedValue)],
-      [P.FieldParser n (SubscriptionRootField UnpreparedValue)],
-      [(G.Name, Parser 'Output n (ApolloFederationParserFunction n))]
+    ( [P.FieldParser (QueryRootField UnpreparedValue)],
+      [P.FieldParser (SubscriptionRootField UnpreparedValue)],
+      [(G.Name, Parser 'Output ApolloFederationParserFunction)]
     )
 buildQueryAndSubscriptionFields mkRootFieldName sourceInfo tables (takeExposedAs FEAQuery -> functions) nativeQueries storedProcedures = do
   roleName <- retrieve scRole
@@ -1206,11 +1285,11 @@ runMaybeTmempty :: (Monad m, Monoid a) => MaybeT m a -> m a
 runMaybeTmempty = (`onNothingM` (pure mempty)) . runMaybeT
 
 buildNativeQueryFields ::
-  forall b r m n.
-  (MonadBuildSchema b r m n) =>
+  forall b r m.
+  (MonadBuildSchema b r m) =>
   SourceInfo b ->
   NativeQueryCache b ->
-  SchemaT r m [P.FieldParser n (QueryRootField UnpreparedValue)]
+  SchemaT r m [P.FieldParser (QueryRootField UnpreparedValue)]
 buildNativeQueryFields sourceInfo nativeQueries = runMaybeTmempty $ do
   roleName <- retrieve scRole
 
@@ -1228,19 +1307,19 @@ buildNativeQueryFields sourceInfo nativeQueries = runMaybeTmempty $ do
     lift (buildNativeQueryRootFields nativeQuery)
   where
     mkRF ::
-      FieldParser n (QueryDB b (RemoteRelationshipField UnpreparedValue) (UnpreparedValue b)) ->
-      FieldParser n (QueryRootField UnpreparedValue)
+      FieldParser (QueryDB b (RemoteRelationshipField UnpreparedValue) (UnpreparedValue b)) ->
+      FieldParser (QueryRootField UnpreparedValue)
     mkRF = mkRootField sourceName sourceConfig queryTagsConfig QDBR
     sourceName = _siName sourceInfo
     sourceConfig = _siConfiguration sourceInfo
     queryTagsConfig = _siQueryTagsConfig sourceInfo
 
 buildStoredProcedureFields ::
-  forall b r m n.
-  (MonadBuildSchema b r m n) =>
+  forall b r m.
+  (MonadBuildSchema b r m) =>
   SourceInfo b ->
   StoredProcedureCache b ->
-  SchemaT r m [P.FieldParser n (QueryRootField UnpreparedValue)]
+  SchemaT r m [P.FieldParser (QueryRootField UnpreparedValue)]
 buildStoredProcedureFields sourceInfo storedProcedures = runMaybeTmempty $ do
   roleName <- retrieve scRole
 
@@ -1258,21 +1337,21 @@ buildStoredProcedureFields sourceInfo storedProcedures = runMaybeTmempty $ do
     lift (buildStoredProcedureRootFields storedProcedure)
   where
     mkRF ::
-      FieldParser n (QueryDB b (RemoteRelationshipField UnpreparedValue) (UnpreparedValue b)) ->
-      FieldParser n (QueryRootField UnpreparedValue)
+      FieldParser (QueryDB b (RemoteRelationshipField UnpreparedValue) (UnpreparedValue b)) ->
+      FieldParser (QueryRootField UnpreparedValue)
     mkRF = mkRootField sourceName sourceConfig queryTagsConfig QDBR
     sourceName = _siName sourceInfo
     sourceConfig = _siConfiguration sourceInfo
     queryTagsConfig = _siQueryTagsConfig sourceInfo
 
 buildRelayQueryAndSubscriptionFields ::
-  forall b r m n.
-  (MonadBuildSchema b r m n) =>
+  forall b r m.
+  (MonadBuildSchema b r m) =>
   MkRootFieldName ->
   SourceInfo b ->
   TableCache b ->
   FunctionCache b ->
-  SchemaT r m ([P.FieldParser n (QueryRootField UnpreparedValue)], [P.FieldParser n (SubscriptionRootField UnpreparedValue)])
+  SchemaT r m ([P.FieldParser (QueryRootField UnpreparedValue)], [P.FieldParser (SubscriptionRootField UnpreparedValue)])
 buildRelayQueryAndSubscriptionFields mkRootFieldName sourceInfo tables (takeExposedAs FEAQuery -> functions) = do
   roleName <- retrieve scRole
   (tableConnectionQueryFields, tableConnectionSubscriptionFields) <-
@@ -1308,14 +1387,14 @@ buildRelayQueryAndSubscriptionFields mkRootFieldName sourceInfo tables (takeExpo
     queryTagsConfig = _siQueryTagsConfig sourceInfo
 
 buildMutationFields ::
-  forall b r m n.
-  (MonadBuildSchema b r m n) =>
+  forall b r m.
+  (MonadBuildSchema b r m) =>
   MkRootFieldName ->
   Scenario ->
   SourceInfo b ->
   TableCache b ->
   FunctionCache b ->
-  SchemaT r m [P.FieldParser n (MutationRootField UnpreparedValue)]
+  SchemaT r m [P.FieldParser (MutationRootField UnpreparedValue)]
 buildMutationFields mkRootFieldName scenario sourceInfo tables (takeExposedAs FEAMutation -> functions) = do
   roleName <- retrieve scRole
   tableMutations <- for (HashMap.toList tables) \(tableName, tableInfo) -> do
@@ -1349,7 +1428,7 @@ buildMutationFields mkRootFieldName scenario sourceInfo tables (takeExposedAs FE
     lift $ mkRFs MDBR $ buildFunctionMutationFields mkRootFieldName functionName functionInfo targetTableName
   pure $ concat $ tableMutations <> catMaybes functionMutations
   where
-    mkRFs :: forall a db remote action raw. (a -> db b) -> SchemaT r m [FieldParser n a] -> SchemaT r m [FieldParser n (RootField db remote action raw)]
+    mkRFs :: forall a db remote action raw. (a -> db b) -> SchemaT r m [FieldParser a] -> SchemaT r m [FieldParser (RootField db remote action raw)]
     mkRFs = mkRootFields sourceName sourceConfig queryTagsConfig
     sourceName = _siName sourceInfo
     sourceConfig = _siConfiguration sourceInfo
@@ -1361,15 +1440,15 @@ buildMutationFields mkRootFieldName scenario sourceInfo tables (takeExposedAs FE
 -- | Prepare the parser for query-type GraphQL requests, but with introspection
 --   for queries, mutations and subscriptions built in.
 buildQueryParser ::
-  forall n m.
-  (MonadMemoize m, MonadError QErr m, P.IsParse n) =>
-  [P.FieldParser n (NamespacedField (QueryRootField UnpreparedValue))] ->
-  [P.FieldParser n (G.SchemaIntrospection -> QueryRootField UnpreparedValue)] ->
-  [(RemoteSchemaName, P.FieldParser n (NamespacedField (RemoteSchemaRootField (RemoteRelationshipField UnpreparedValue) RemoteSchemaVariable)))] ->
-  [P.FieldParser n (QueryRootField UnpreparedValue)] ->
-  Maybe (Parser 'Output n (RootFieldMap (MutationRootField UnpreparedValue))) ->
-  Maybe (Parser 'Output n (RootFieldMap (QueryRootField UnpreparedValue))) ->
-  m (Parser 'Output n (RootFieldMap (QueryRootField UnpreparedValue)))
+  forall m.
+  (MonadMemoize m, MonadError QErr m) =>
+  [P.FieldParser (NamespacedField (QueryRootField UnpreparedValue))] ->
+  [P.FieldParser (G.SchemaIntrospection -> QueryRootField UnpreparedValue)] ->
+  [(RemoteSchemaName, P.FieldParser (NamespacedField (RemoteSchemaRootField (RemoteRelationshipField UnpreparedValue) RemoteSchemaVariable)))] ->
+  [P.FieldParser (QueryRootField UnpreparedValue)] ->
+  Maybe (Parser 'Output (RootFieldMap (MutationRootField UnpreparedValue))) ->
+  Maybe (Parser 'Output (RootFieldMap (QueryRootField UnpreparedValue))) ->
+  m (Parser 'Output (RootFieldMap (QueryRootField UnpreparedValue)))
 buildQueryParser sourceQueryFields apolloFederationFields remoteQueryFields actionQueryFields mutationParser subscriptionParser = do
   -- This method is aware of our rudimentary support for Apollo federation.
   -- Apollo federation adds two fields, `_service` and `_entities`. The
@@ -1389,28 +1468,27 @@ buildQueryParser sourceQueryFields apolloFederationFields remoteQueryFields acti
             (P.parserType <$> mutationParser)
             (P.parserType <$> subscriptionParser)
         pure $ NotNamespaced $ buildQRF $ convertToSchemaIntrospection partialSchema
-      apolloFederationFieldsWithIntrospection :: [P.FieldParser n (NamespacedField (QueryRootField UnpreparedValue))]
+      apolloFederationFieldsWithIntrospection :: [P.FieldParser (NamespacedField (QueryRootField UnpreparedValue))]
       apolloFederationFieldsWithIntrospection = apolloFederationFields <&> (`P.bindField` buildApolloIntrospection)
       allQueryFields = partialApolloQueryFP <> apolloFederationFieldsWithIntrospection
   queryWithIntrospectionHelper allQueryFields mutationParser subscriptionParser
 
 -- | Builds a @Schema@ at query parsing time
 parseBuildIntrospectionSchema ::
-  (MonadParse m) =>
   P.Type 'Output ->
   Maybe (P.Type 'Output) ->
   Maybe (P.Type 'Output) ->
-  m Schema
+  P.Parse Schema
 parseBuildIntrospectionSchema q m s =
   buildIntrospectionSchema q m s `onLeft` (P.parseErrorWith P.ConflictingDefinitionsError . toErrorValue)
 
 queryWithIntrospectionHelper ::
-  forall n m.
-  (MonadMemoize m, P.IsParse n, MonadError QErr m) =>
-  [P.FieldParser n (NamespacedField (QueryRootField UnpreparedValue))] ->
-  Maybe (Parser 'Output n (RootFieldMap (MutationRootField UnpreparedValue))) ->
-  Maybe (Parser 'Output n (RootFieldMap (QueryRootField UnpreparedValue))) ->
-  m (Parser 'Output n (RootFieldMap (QueryRootField UnpreparedValue)))
+  forall m.
+  (MonadMemoize m, MonadError QErr m) =>
+  [P.FieldParser (NamespacedField (QueryRootField UnpreparedValue))] ->
+  Maybe (Parser 'Output (RootFieldMap (MutationRootField UnpreparedValue))) ->
+  Maybe (Parser 'Output (RootFieldMap (QueryRootField UnpreparedValue))) ->
+  m (Parser 'Output (RootFieldMap (QueryRootField UnpreparedValue)))
 queryWithIntrospectionHelper basicQueryFP mutationP subscriptionP = do
   let -- Per the GraphQL spec:
       --  * "The query root operation type must be provided and must be an Object type." (§3.2.1)
@@ -1437,20 +1515,20 @@ queryWithIntrospectionHelper basicQueryFP mutationP subscriptionP = do
   safeSelectionSet queryRoot Nothing partialQueryFields <&> fmap (flattenNamespaces . fmap typenameToNamespacedRawRF)
 
 queryRootFromFields ::
-  forall n m.
-  (MonadError QErr m, P.IsParse n) =>
-  [P.FieldParser n (NamespacedField (QueryRootField UnpreparedValue))] ->
-  m (Parser 'Output n (RootFieldMap (QueryRootField UnpreparedValue)))
+  forall m.
+  (MonadError QErr m) =>
+  [P.FieldParser (NamespacedField (QueryRootField UnpreparedValue))] ->
+  m (Parser 'Output (RootFieldMap (QueryRootField UnpreparedValue)))
 queryRootFromFields fps =
   safeSelectionSet queryRoot Nothing fps <&> fmap (flattenNamespaces . fmap typenameToNamespacedRawRF)
 
 buildMutationParser ::
-  forall n m.
-  (MonadMemoize m, MonadError QErr m, P.IsParse n) =>
-  [P.FieldParser n (NamespacedField (MutationRootField UnpreparedValue))] ->
-  [(RemoteSchemaName, P.FieldParser n (NamespacedField (RemoteSchemaRootField (RemoteRelationshipField UnpreparedValue) RemoteSchemaVariable)))] ->
-  [P.FieldParser n (MutationRootField UnpreparedValue)] ->
-  m (Maybe (Parser 'Output n (RootFieldMap (MutationRootField UnpreparedValue))))
+  forall m.
+  (MonadMemoize m, MonadError QErr m) =>
+  [P.FieldParser (NamespacedField (MutationRootField UnpreparedValue))] ->
+  [(RemoteSchemaName, P.FieldParser (NamespacedField (RemoteSchemaRootField (RemoteRelationshipField UnpreparedValue) RemoteSchemaVariable)))] ->
+  [P.FieldParser (MutationRootField UnpreparedValue)] ->
+  m (Maybe (Parser 'Output (RootFieldMap (MutationRootField UnpreparedValue))))
 buildMutationParser mutationFields remoteFields actionFields = do
   let mutationFieldsParser =
         mutationFields
@@ -1464,12 +1542,12 @@ buildMutationParser mutationFields remoteFields actionFields = do
 -- exposed as a subscription along with fields to get the status of
 -- asynchronous actions.
 buildSubscriptionParser ::
-  forall n m.
-  (MonadMemoize m, MonadError QErr m, P.IsParse n) =>
-  [P.FieldParser n (NamespacedField (QueryRootField UnpreparedValue))] ->
-  [(RemoteSchemaName, P.FieldParser n (NamespacedField (RemoteSchemaRootField (RemoteRelationshipField UnpreparedValue) RemoteSchemaVariable)))] ->
-  [P.FieldParser n (QueryRootField UnpreparedValue)] ->
-  m (Maybe (Parser 'Output n (RootFieldMap (QueryRootField UnpreparedValue))))
+  forall m.
+  (MonadMemoize m, MonadError QErr m) =>
+  [P.FieldParser (NamespacedField (QueryRootField UnpreparedValue))] ->
+  [(RemoteSchemaName, P.FieldParser (NamespacedField (RemoteSchemaRootField (RemoteRelationshipField UnpreparedValue) RemoteSchemaVariable)))] ->
+  [P.FieldParser (QueryRootField UnpreparedValue)] ->
+  m (Maybe (Parser 'Output (RootFieldMap (QueryRootField UnpreparedValue))))
 buildSubscriptionParser sourceSubscriptionFields remoteSubscriptionFields actionFields = do
   let subscriptionFields =
         sourceSubscriptionFields
@@ -1484,28 +1562,28 @@ buildSubscriptionParser sourceSubscriptionFields remoteSubscriptionFields action
 
 -- | Calls 'P.safeSelectionSet', and rethrows any error as a 'QErr'.
 safeSelectionSet ::
-  forall n m a.
-  (QErrM n, MonadParse m) =>
+  forall n a.
+  (QErrM n) =>
   G.Name ->
   Maybe G.Description ->
-  [FieldParser m a] ->
-  n (Parser 'Output m (InsOrdHashMap.InsOrdHashMap G.Name (P.ParsedSelection a)))
+  [FieldParser a] ->
+  n (Parser 'Output (InsOrdHashMap.InsOrdHashMap G.Name (P.ParsedSelection a)))
 safeSelectionSet name description fields =
   P.safeSelectionSet name description fields `onLeft` (throw500 . fromErrorMessage)
 
 -- | Apply a source's customization options to a list of its fields.
 customizeFields ::
-  forall f n db remote action.
-  (Functor f, P.IsParse n) =>
+  forall f db remote action.
+  (Functor f) =>
   ResolvedSourceCustomization ->
   MkTypename ->
-  f [FieldParser n (RootField db remote action RFRawPayload)] ->
-  f [FieldParser n (NamespacedField (RootField db remote action RFRawPayload))]
+  f [FieldParser (RootField db remote action RFRawPayload)] ->
+  f [FieldParser (NamespacedField (RootField db remote action RFRawPayload))]
 customizeFields ResolvedSourceCustomization {..} =
   fmap . customizeNamespace _rscRootNamespace (const typenameToRawRF)
 
 -- | All the 'BackendSchema' methods produce something of the form @m
--- [FieldParser n a]@, where @a@ is something specific to what is being parsed
+-- [FieldParser a]@, where @a@ is something specific to what is being parsed
 -- by the given method.
 --
 -- In order to build the complete schema these must be
@@ -1514,14 +1592,14 @@ customizeFields ResolvedSourceCustomization {..} =
 -- This function converts a single field parser. @mkRootFields@ transforms a
 -- list of field parsers.
 mkRootField ::
-  forall b n a db remote action raw.
-  (HasTag b, Functor n) =>
+  forall b a db remote action raw.
+  (HasTag b) =>
   SourceName ->
   SourceConfig b ->
   Maybe QueryTagsConfig ->
   (a -> db b) ->
-  FieldParser n a ->
-  FieldParser n (RootField db remote action raw)
+  FieldParser a ->
+  FieldParser (RootField db remote action raw)
 mkRootField sourceName sourceConfig queryTagsConfig inj =
   fmap
     ( RFDB sourceName
@@ -1532,14 +1610,14 @@ mkRootField sourceName sourceConfig queryTagsConfig inj =
 
 -- | `mkRootFields` is `mkRootField` applied on a list of `FieldParser`.
 mkRootFields ::
-  forall b m n a db remote action raw.
-  (HasTag b, Functor m, Functor n) =>
+  forall b m a db remote action raw.
+  (HasTag b, Functor m) =>
   SourceName ->
   SourceConfig b ->
   Maybe QueryTagsConfig ->
   (a -> db b) ->
-  m [FieldParser n a] ->
-  m [FieldParser n (RootField db remote action raw)]
+  m [FieldParser a] ->
+  m [FieldParser (RootField db remote action raw)]
 mkRootFields sourceName sourceConfig queryTagsConfig inj =
   fmap
     ( map
@@ -1558,14 +1636,14 @@ mutationRoot = Name._mutation_root
 queryRoot :: G.Name
 queryRoot = Name._query_root
 
-finalizeParser :: Parser 'Output P.Parse a -> ParserFn a
+finalizeParser :: Parser 'Output a -> ParserFn a
 finalizeParser parser = P.toQErr . P.runParse . P.runParser parser
 
 -- | Extract the top-level field names from a query root parser's output type,
 -- for storage in 'GQLContext' and use in conflict detection ('checkConflictingNode').
 -- Returns @[]@ if the type isn't a named object, which shouldn't happen for a
 -- well-formed query root but is handled gracefully.
-queryRootFieldNamesOf :: P.Parser 'Output n a -> [G.Name]
+queryRootFieldNamesOf :: P.Parser 'Output a -> [G.Name]
 queryRootFieldNamesOf p = case P.parserType p of
   P.TNamed _ (P.Definition _ _ _ _ (P.TIObject oi)) -> map P.dName (P.oiFields oi)
   _ -> []

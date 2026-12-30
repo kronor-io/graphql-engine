@@ -58,22 +58,6 @@ const transformedHeaderVal = {
 };
 
 const filterByType = (filters, type) => filters.filter((f) => f.type === type);
-const indexOf = (list, predicateFn) => {
-  let elementIndex = -1;
-  list.forEach((l, index) => {
-    if (predicateFn(l)) {
-      elementIndex = index;
-    }
-  });
-  return elementIndex;
-};
-
-const getJson = (list, key) => {
-  const r = {};
-  list.forEach((l) => (r[l[key]] = true));
-  return r;
-};
-
 const stripUnderScore = (val) => {
   return val.split('_').join(' ');
 };
@@ -81,24 +65,6 @@ const stripUnderScore = (val) => {
 const capitalize = (val) => {
   return `${val.charAt(0).toUpperCase()}${val.slice(1)}`;
 };
-
-const curried = (sourceFn) => (type) => (value) => {
-  sourceFn(type, value);
-};
-
-const curriedInputElement = (sourceFn) => (type) => (e) => {
-  if (e.keyCode === 13) {
-    if (e.target.value.length > 0) {
-      sourceFn(type, e.target.value);
-    }
-  }
-};
-
-const curriedCheckboxElement = (sourceFn) => (type) => (e) => {
-  const getId = e.target.getAttribute('data-field-id');
-  sourceFn(type, getId);
-};
-
 /* Doing this to fix refreshing state on every miliseconds change */
 const removeSecondsMiliseconds = (d) => {
   d.setSeconds(0, 0);
@@ -108,22 +74,26 @@ const removeSecondsMiliseconds = (d) => {
 const getTimeRangeValue = (symbol?: string) => {
   const now = new Date();
   switch (symbol) {
-    case TIME_RANGE_BY_HOUR:
+    case TIME_RANGE_BY_HOUR: {
       const oneHourBack = new Date();
       oneHourBack.setHours(now.getHours() - 1);
       return removeSecondsMiliseconds(oneHourBack).toISOString();
-    case TIME_RANGE_BY_DAY:
+    }
+    case TIME_RANGE_BY_DAY: {
       const oneDayBack = new Date();
       oneDayBack.setDate(oneDayBack.getDate() - 1);
       return removeSecondsMiliseconds(oneDayBack).toISOString();
-    case TIME_RANGE_BY_6_HOURS:
+    }
+    case TIME_RANGE_BY_6_HOURS: {
       const sixHoursBack = new Date();
       sixHoursBack.setHours(sixHoursBack.getHours() - 6);
       return removeSecondsMiliseconds(sixHoursBack).toISOString();
-    case TIME_RANGE_BY_12_HOURS:
+    }
+    case TIME_RANGE_BY_12_HOURS: {
       const twelveHoursBack = new Date();
       twelveHoursBack.setHours(now.getHours() - 12);
       return removeSecondsMiliseconds(twelveHoursBack).toISOString();
+    }
     default:
       return new Date(0).toISOString();
   }
@@ -145,17 +115,10 @@ const getTimeInterval = (symbol?: string) => {
 };
 export {
   getTimeRangeValue,
-  curried,
-  curriedInputElement,
-  curriedCheckboxElement,
-  indexOf,
-  getJson,
   capitalize,
   stripUnderScore,
   filterByType,
   transformedVals,
-  transformExecutionTime,
-  transformResponseTime,
   transformedHeaderVal,
   getTimeInterval,
   transformToTwoPlaces,

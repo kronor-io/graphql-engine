@@ -1,12 +1,10 @@
 import { Analytics, REDACT_EVERYTHING } from '@hasura/shared/analytics';
-import { getConfirmation } from '@hasura/shared/utils';
-import { Switch } from '@hasura/shared/ui';
+import { Switch, useHasuraAlert, PageTitle } from '@hasura/shared/ui';
 import { useDocumentTitle } from '@hasura/shared/hooks';
 import { useEffect } from 'react';
 import { useNavigate } from 'react-router';
 import { useMigrationStatus } from '@hasura/metadata/api';
 import { useAppContext } from '@hasura/shared/context';
-import { Heading } from '@radix-ui/themes';
 
 const Migrations = () => {
   useDocumentTitle('Migrations - Data | Hasura');
@@ -15,18 +13,30 @@ const Migrations = () => {
     useMigrationStatus();
   const { envVars } = useAppContext();
   const navigate = useNavigate();
+  const { hasuraConfirm } = useHasuraAlert();
 
   useEffect(() => {
     if (envVars.consoleMode === 'server') {
       navigate('/data', { replace: true });
     }
-  }, [envVars]);
+  }, [envVars, navigate]);
 
   const handleMigrationModeToggle = () => {
-    const isOk = getConfirmation();
-    if (isOk) {
-      updateMigrationModeStatus();
-    }
+    const enabling = migrationStatus !== 'healthy';
+    hasuraConfirm({
+      title: enabling
+        ? 'Allow Postgres schema changes via console'
+        : 'Disable Postgres schema changes via console',
+      message: `Are you sure you want to ${
+        enabling ? 'allow' : 'disable'
+      } Postgres schema changes via the console?`,
+      confirmText: 'Continue',
+      onClose: ({ confirmed }) => {
+        if (confirmed) {
+          updateMigrationModeStatus();
+        }
+      },
+    });
   };
 
   const getNotesSection = () => {
@@ -54,7 +64,7 @@ const Migrations = () => {
   return (
     <Analytics name="Migrations" {...REDACT_EVERYTHING}>
       <div>
-        <Heading size="4">Database Migrations</Heading>
+        <PageTitle>Database Migrations</PageTitle>
         <div className="mt-6">
           <div>{getNotesSection()}</div>
           <div className="mt-6">

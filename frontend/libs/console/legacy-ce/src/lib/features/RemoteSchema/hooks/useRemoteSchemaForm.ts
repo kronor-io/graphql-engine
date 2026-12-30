@@ -4,7 +4,7 @@ import type {
   RemoteSchemaCustomization,
 } from '@hasura/shared/types';
 
-export type FormState = {
+type FormState = {
   manualUrl: string | null;
   envName: string | null;
   timeoutConf: string;
@@ -14,28 +14,14 @@ export type FormState = {
   comment?: string;
   customization?: RemoteSchemaCustomization;
 };
-
-export type EditState = {
-  id: number;
-  isModify: boolean;
-  originalName: string;
-  originalHeaders: any[];
-  originalUrl: string;
-  originalEnvUrl: string;
-  originalTimeoutConf: string;
-  originalForwardClientHeaders: boolean;
-  originalComment?: string;
-  originalCustomization?: RemoteSchemaCustomization;
-};
-
 const createFormState = (existingRemoteSchema?: RemoteSchema): FormState => ({
   name: existingRemoteSchema?.name ?? '',
   manualUrl:
-    existingRemoteSchema && 'url' in existingRemoteSchema?.definition
+    existingRemoteSchema && 'url' in existingRemoteSchema.definition
       ? existingRemoteSchema.definition.url
       : null,
   envName:
-    existingRemoteSchema && 'url_from_env' in existingRemoteSchema?.definition
+    existingRemoteSchema && 'url_from_env' in existingRemoteSchema.definition
       ? existingRemoteSchema.definition.url_from_env
       : null,
   timeoutConf: existingRemoteSchema?.definition.timeout_seconds

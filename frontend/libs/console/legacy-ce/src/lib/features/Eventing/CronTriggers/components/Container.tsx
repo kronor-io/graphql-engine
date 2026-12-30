@@ -5,11 +5,11 @@ import { dataRoutes } from '@hasura/shared/utils';
 import tabInfo, { STTab } from '../constants';
 import './Events.module.scss';
 import { useDocumentTitle } from '@hasura/shared/hooks';
-import { useGetAllCronTriggers } from '../hooks/useGetAllCronTriggers';
 import type { CronTrigger } from '@hasura/shared/types';
 import { EVENTS_SERVICE_HEADING } from '@hasura/shared/types';
-import { Breadcrumbs, IndicatorCard, Tabs } from '@hasura/shared/ui';
-import { Heading, Skeleton } from '@radix-ui/themes';
+import { IndicatorCard, Tabs, PageHeader } from '@hasura/shared/ui';
+import { Skeleton } from '@radix-ui/themes';
+import { useGetAllCronTriggers } from '@hasura/metadata/api';
 
 interface Props {
   triggerName: string;
@@ -91,11 +91,8 @@ const STContainer: React.FC<Props> = ({ triggerName, children, tabName }) => {
 
   return (
     <Analytics name="CronTriggers" {...REDACT_EVERYTHING}>
-      <div className="p-4">
-        <Breadcrumbs items={breadCrumbs} />
-        <div className="my-4">
-          <Heading size="4">{triggerName}</Heading>
-        </div>
+      <div>
+        <PageHeader breadcrumbs={breadCrumbs} title={triggerName} />
         <Tabs
           value={tabName}
           onValueChange={(newTab) =>

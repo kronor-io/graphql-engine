@@ -1,4 +1,4 @@
-import React, { useEffect, useReducer } from 'react';
+import React, { useEffect, useReducer, useRef } from 'react';
 import { Analytics, REDACT_EVERYTHING } from '@hasura/shared/analytics';
 import { isProConsole, dataRoutes } from '@hasura/shared/utils';
 import {
@@ -24,7 +24,7 @@ import {
   RequestTransformStateBody,
 } from '../../../../ConfigureTransformation/stateDefaults';
 import ConfigureTransformation from '../../../../ConfigureTransformation/ConfigureTransformation';
-import { Button } from '@hasura/shared/ui';
+import { Button, PageTitle } from '@hasura/shared/ui';
 import { useEELiteAccess } from '../../../../EETrial';
 import {
   getEventRequestSampleInput,
@@ -49,7 +49,6 @@ import useEventTriggerForm from '../../hooks/useEventTriggerForm';
 import { useTestWebhookTransform } from '../../../../ConfigureTransformation';
 import { EVENTS_SERVICE_HEADING, NameValue } from '@hasura/shared/types';
 import { parseValidateApiData } from '../../../../ConfigureTransformation/utils';
-import { Heading } from '@radix-ui/themes';
 import {
   getDatabaseMethods,
   useTableColumnInfos,
@@ -71,6 +70,15 @@ const AddEventTrigger: React.FC = () => {
   const { access: eeLiteAccess } = useEELiteAccess();
   const createEventTrigger = useCreateEventTrigger();
   const testWebhook = useTestWebhookTransform();
+  // `useTestWebhookTransform` returns a fresh function every render. Keep the
+  // latest one in a ref so the url-preview effect below can depend only on the
+  // transform inputs (and re-run when they change) without re-running — and
+  // looping — on the function's identity. Updated in an effect to avoid
+  // mutating the ref during render.
+  const testWebhookRef = useRef(testWebhook);
+  useEffect(() => {
+    testWebhookRef.current = testWebhook;
+  });
 
   const currentSource = source
     ? dataSourcesList?.find((s) => s.name === source)
@@ -188,16 +196,17 @@ const AddEventTrigger: React.FC = () => {
         'Please configure your webhook handler to generate request url transform',
       );
     } else {
-      testWebhook({
-        version: transformState.version,
-        inputPayloadString: transformState.requestSampleInput,
-        webhookUrl: webhook.value,
-        envVarsFromContext: transformState.envVars,
-        sessionVarsFromContext: transformState.sessionVars,
-        requestUrl: transformState.requestUrl,
-        queryParams: transformState.requestQueryParams,
-        isEnvVar: webhook.type === 'env',
-      })
+      testWebhookRef
+        .current({
+          version: transformState.version,
+          inputPayloadString: transformState.requestSampleInput,
+          webhookUrl: webhook.value,
+          envVarsFromContext: transformState.envVars,
+          sessionVarsFromContext: transformState.sessionVars,
+          requestUrl: transformState.requestUrl,
+          queryParams: transformState.requestQueryParams,
+          isEnvVar: webhook.type === 'env',
+        })
         .then(onResponse)
         // parseValidateApiData will parse both success and error
         .catch(onResponse);
@@ -209,6 +218,7 @@ const AddEventTrigger: React.FC = () => {
     transformState.requestQueryParams,
     transformState.envVars,
     transformState.sessionVars,
+    transformState.version,
   ]);
 
   useDebouncedEffect(
@@ -344,15 +354,12 @@ const AddEventTrigger: React.FC = () => {
 
   return (
     <Analytics name="AddEventTrigger" {...REDACT_EVERYTHING}>
-      <div className="w-full overflow-y-auto p-4">
+      <div className="w-full overflow-y-auto">
         <div className="max-w-6xl">
-          <div className="pt-4 pb-4 clear-both pl-md">
+          <div className="clear-both">
             <div>
-              <Heading size="6" className="mb-4">
-                Create a new event trigger
-              </Heading>
+              <PageTitle className="mb-4">Create a new event trigger</PageTitle>
             </div>
-            <br />
             <div className="w-full pl-0">
               <form onSubmit={submit}>
                 <div className="w-full pl-0">

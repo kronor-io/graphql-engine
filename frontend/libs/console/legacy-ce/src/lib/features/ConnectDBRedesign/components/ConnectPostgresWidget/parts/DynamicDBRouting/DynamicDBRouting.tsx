@@ -1,7 +1,11 @@
 import React from 'react';
 import z from 'zod';
 
-import { useConsoleForm, hasuraToast } from '@hasura/shared/ui';
+import {
+  useConsoleForm,
+  hasuraToast,
+  showErrorNotification,
+} from '@hasura/shared/ui';
 import { ConnectPostgresModal } from './ConnectPostgresModal';
 import { DynamicDBRoutingForm } from './DynamicDBRoutingForm';
 import { generatePostgresRequestPayload } from '../../utils/generateRequests';
@@ -101,24 +105,26 @@ export const DynamicDBRouting = (props: DynamicDBRoutingProps) => {
   const formTemplate = watch('connection_template');
   const modalTemplate = watch('validation.connection_template');
 
-  // keep form template and modal template in sync
+  // keep form template and modal template in sync. The `!==` guards make these
+  // idempotent, so re-running when either value (or the stable `setValue`)
+  // changes converges without an update loop.
   React.useEffect(() => {
     if (modalTemplate && modalTemplate && formTemplate !== modalTemplate) {
       setValue('connection_template', modalTemplate);
     }
-  }, [modalTemplate]);
+  }, [modalTemplate, formTemplate, setValue]);
 
   React.useEffect(() => {
     if (formTemplate && formTemplate && modalTemplate !== formTemplate) {
       setValue('validation.connection_template', formTemplate);
     }
-  }, [formTemplate]);
+  }, [formTemplate, modalTemplate, setValue]);
 
   React.useEffect(() => {
     if (connectionTemplate) {
       setValue('connection_template', connectionTemplate);
     }
-  }, [connectionTemplate]);
+  }, [connectionTemplate, setValue]);
 
   const connectionSetMembers = connectionSet.map((connection) => {
     const { name, connection_info } = connection;
@@ -159,10 +165,9 @@ export const DynamicDBRouting = (props: DynamicDBRoutingProps) => {
                 });
               },
               onError: (e) => {
-                hasuraToast({
-                  type: 'error',
+                showErrorNotification({
                   title: 'Failed to add connection',
-                  message: e.message,
+                  error: e,
                 });
               },
             });
@@ -197,10 +202,9 @@ export const DynamicDBRouting = (props: DynamicDBRoutingProps) => {
                   });
                 },
                 onError: (e) => {
-                  hasuraToast({
-                    type: 'error',
+                  showErrorNotification({
                     title: 'Failed to update connection',
-                    message: e.message,
+                    error: e,
                   });
                 },
               },
@@ -221,10 +225,9 @@ export const DynamicDBRouting = (props: DynamicDBRoutingProps) => {
               });
             },
             onError: (e) => {
-              hasuraToast({
-                type: 'error',
+              showErrorNotification({
                 title: 'Failed to update connection template',
-                message: e.message,
+                error: e,
               });
             },
           });
@@ -252,10 +255,9 @@ export const DynamicDBRouting = (props: DynamicDBRoutingProps) => {
                 });
               },
               onError: (e) => {
-                hasuraToast({
-                  type: 'error',
+                showErrorNotification({
                   title: 'Failed to remove connection',
-                  message: e.message,
+                  error: e,
                 });
               },
             });

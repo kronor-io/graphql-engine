@@ -10,6 +10,7 @@ import {
   BadgeColor,
   DialogFooter,
   RelativeLink,
+  showErrorNotification,
 } from '@hasura/shared/ui';
 import { useNavigate } from 'react-router';
 import { FaExclamation, FaExternalLinkAlt } from 'react-icons/fa';
@@ -28,7 +29,7 @@ const ENDPOINTS: {
   { value: 'UPDATE', label: 'UPDATE', color: 'yellow' },
   { value: 'DELETE', label: 'DELETE', color: 'red' },
 ];
-export interface RestEndpointModalProps {
+interface RestEndpointModalProps {
   onClose: () => void;
   tableName: string;
   dataSourceName: string;
@@ -44,7 +45,13 @@ export const RestEndpointModal = (props: RestEndpointModalProps) => {
       table: props.table,
     });
 
-  const tableEndpointDefinitions = endpointDefinitions?.[tableName] ?? {};
+  // `endpointDefinitions?.[tableName] ?? {}` would produce a fresh `{}` on every
+  // render when the lookup is undefined, destabilizing the `filteredEndpoints`
+  // memo below. Memoize it so it only changes when its real inputs change.
+  const tableEndpointDefinitions = React.useMemo(
+    () => endpointDefinitions?.[tableName] ?? {},
+    [endpointDefinitions, tableName],
+  );
 
   const [selectedMethods, setSelectedMethods] = React.useState<EndpointType[]>(
     [],
@@ -93,10 +100,9 @@ export const RestEndpointModal = (props: RestEndpointModalProps) => {
                 );
               },
               onError: (error) => {
-                hasuraToast({
-                  type: 'error',
+                showErrorNotification({
                   title: 'Failed to generate endpoints',
-                  message: error.message,
+                  error,
                 });
               },
             });

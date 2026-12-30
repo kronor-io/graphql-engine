@@ -6,9 +6,10 @@ import {
   DataTableFeatures,
   IndicatorCard,
   Text,
+  useDestructiveConfirm,
+  PageTitle,
 } from '@hasura/shared/ui';
 import { Analytics, REDACT_EVERYTHING } from '@hasura/shared/analytics';
-import { getConfirmation } from '@hasura/shared/utils';
 import { useNavigate } from 'react-router';
 import ReloadMetadata from '../MetadataOptions/ReloadMetadata';
 import {
@@ -28,7 +29,7 @@ import {
   InconsistentObjectFields,
   InconsistentObjectType,
 } from '@hasura/shared/types';
-import { Flex, Heading, Strong } from '@radix-ui/themes';
+import { Flex, Strong } from '@radix-ui/themes';
 
 const PAGE_SIZE = 10;
 
@@ -70,7 +71,9 @@ const columnHelper = createColumnHelper<
 
 const MetadataStatus = () => {
   const navigate = useNavigate();
-  const dropInconsistentMetadata = useDropInconsistentMetadata();
+  const { mutateAsync: dropInconsistentMetadata } =
+    useDropInconsistentMetadata();
+  const destructiveConfirm = useDestructiveConfirm();
   const { data: inconsistentMetadata, refetch: refreshInconsistentMetadata } =
     useInconsistentMetadata();
   const { data: metadataData, refetch: refreshMetadata } = useMetadata();
@@ -142,19 +145,27 @@ const MetadataStatus = () => {
   );
 
   const verifyAndDropAll = () => {
-    const confirmMessage = `This will drop all the inconsistent objects in your metadata. This includes all inconsistent sources - databases, remote schemas, actions etc. and any Hasura features related to these objects. This action is irreversible.`;
-    const isOk = getConfirmation(confirmMessage);
-    if (isOk) {
-      setIsLoading(true);
-      return dropInconsistentMetadata()
-        .then(() => {
+    destructiveConfirm({
+      resourceName: 'all inconsistent objects',
+      resourceType: 'metadata',
+      destroyTerm: 'delete',
+      appendTerm:
+        'This includes all inconsistent sources - databases, remote schemas, actions etc. and any Hasura features related to these objects. This action is irreversible.',
+      onConfirm: async () => {
+        setIsLoading(true);
+        try {
+          await dropInconsistentMetadata();
           refreshMetadata();
           refreshInconsistentMetadata();
-        })
-        .finally(() => {
+          return true;
+        } catch {
+          // The mutation's onError already notified the user.
+          return false;
+        } finally {
           setIsLoading(false);
-        });
-    }
+        }
+      },
+    });
   };
 
   const content = () => {
@@ -255,28 +266,21 @@ const MetadataStatus = () => {
     ) {
       return null;
     }
+
     return (
-      <div
-        className={`w-full p-4 bg-red-100 items-center flex justify-between flex-row border border-red-200`}
-      >
-        <IndicatorCard
-          showIcon
-          status="negative"
-          onDismiss={dismissErrorBanner}
-        >
-          You have been redirected because your GraphQL Engine metadata is in an
-          inconsistent state
-        </IndicatorCard>
-      </div>
+      <IndicatorCard showIcon status="negative" onDismiss={dismissErrorBanner}>
+        You have been redirected because your GraphQL Engine metadata is in an
+        inconsistent state
+      </IndicatorCard>
     );
   };
 
   return (
     <Analytics name="MetadataStatus" {...REDACT_EVERYTHING}>
-      <div className="p-4">
-        {banner()}
+      <div className="px-6 py-5">
         <Flex direction="column" gap="4">
-          <Heading size="6">Hasura Metadata Status</Heading>
+          <PageTitle>Hasura Metadata Status</PageTitle>
+          {banner()}
           {content()}
         </Flex>
       </div>

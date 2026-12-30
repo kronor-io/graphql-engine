@@ -9,6 +9,7 @@ import {
   Card,
   LearnMoreLink,
   Text,
+  PageTitle,
 } from '@hasura/shared/ui';
 import {
   FaCheckCircle,
@@ -17,7 +18,8 @@ import {
 } from 'react-icons/fa';
 import { PrometheusAnimation } from './PrometheusAnimation';
 import { EETrialCard, EELiteAccess } from '../EETrial';
-import { Code, Flex, Heading, Link, Skeleton } from '@radix-ui/themes';
+import { Code, Flex, Link, Skeleton } from '@radix-ui/themes';
+import { ConsoleType } from '@hasura/shared/types';
 
 type PrometheusFormProps = {
   /**
@@ -43,7 +45,9 @@ type PrometheusFormProps = {
   /**
    * Flag indicating whether a EETrial license is activated
    */
-  eeLiteAccess: EELiteAccess;
+  eeLiteAccess: EELiteAccess & {
+    consoleType: ConsoleType;
+  };
 };
 
 type PrometheusFormFieldsProps = {
@@ -62,7 +66,9 @@ const PrometheusFormFields = ({
       prometheusUrl: z.string().optional(),
       prometheusConfig: z.string().optional(),
     })}
-    onSubmit={() => {}}
+    onSubmit={() => {
+      /* noop */
+    }}
     options={{
       defaultValues: {
         prometheusUrl,
@@ -286,12 +292,20 @@ export const PrometheusSettingsForm: React.FC<PrometheusFormProps> = ({
   errorMode = false,
   eeLiteAccess,
 }) => {
-  const withoutLicense = eeLiteAccess.access !== 'active';
+  const withoutLicense = !(
+    eeLiteAccess.consoleType === 'pro' ||
+    (eeLiteAccess.consoleType === 'pro-lite' &&
+      eeLiteAccess.access === 'active')
+  );
 
   return (
-    <Flex direction="column" gap="4" className="max-w-(--breakpoint-lg) p-4">
+    <Flex
+      direction="column"
+      gap="4"
+      className="max-w-(--breakpoint-lg) px-6 py-5"
+    >
       <Flex align="baseline" gap="4">
-        <Heading size="6">Prometheus Metrics</Heading>
+        <PageTitle>Prometheus Metrics</PageTitle>
         {renderPrometheusBadge({
           loading,
           errorMode,

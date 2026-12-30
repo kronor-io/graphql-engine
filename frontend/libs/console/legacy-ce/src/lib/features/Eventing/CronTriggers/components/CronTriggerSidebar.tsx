@@ -1,14 +1,15 @@
 import React from 'react';
-import { useGetAllCronTriggers } from '../hooks/useGetAllCronTriggers';
 import { dataRoutes } from '@hasura/shared/utils';
 import { FaCalendarAlt } from 'react-icons/fa';
 import { CRON_EVENTS_HEADING } from '@hasura/shared/types';
 import {
   IndicatorCard,
   LeftSubSidebar,
+  Text,
   useLeftSidebarSection,
 } from '@hasura/shared/ui';
 import { Flex, Skeleton } from '@radix-ui/themes';
+import { useGetAllCronTriggers } from '@hasura/metadata/api';
 
 interface Props {
   triggerName: string | undefined;
@@ -43,9 +44,11 @@ const CronTriggerSidebar: React.FC<Props> = ({ triggerName }) => {
 
   if (!triggers?.length && !isLoading) {
     return (
-      <IndicatorCard status="negative">
-        Could not find any cron triggers
-      </IndicatorCard>
+      <div className="py-4">
+        <Text className="italic" as="div" align="center">
+          Could not find any cron triggers
+        </Text>
+      </div>
     );
   }
 

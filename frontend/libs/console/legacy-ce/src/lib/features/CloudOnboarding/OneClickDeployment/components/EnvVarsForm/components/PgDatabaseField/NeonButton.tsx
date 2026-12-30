@@ -9,7 +9,7 @@ import { Button, ErrorMessage } from '@hasura/shared/ui';
 import { NeonButtonIcons, NeonButtonProps } from '../../types';
 import { RequiredEnvVar } from '../../../../types';
 
-export type Props = {
+type Props = {
   dbEnvVar: RequiredEnvVar;
   neonButtonProps: NeonButtonProps;
 };
@@ -26,7 +26,7 @@ export function NeonButton(props: Props) {
   let errorMessage: string | undefined | React.ReactNode;
 
   if (formState?.errors?.[dbEnvVar.Name]?.message) {
-    errorMessage = formState.errors[dbEnvVar.Name]!.message as string;
+    errorMessage = formState.errors[dbEnvVar.Name]?.message as string;
   }
   if (neonButtonProps.status.status === 'error') {
     errorMessage = neonButtonProps.status.errorDescription;

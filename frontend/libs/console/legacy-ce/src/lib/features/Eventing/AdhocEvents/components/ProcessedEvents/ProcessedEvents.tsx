@@ -2,8 +2,8 @@ import EventsTable from '../../../components/EventsTable';
 import { usePagination } from '@hasura/shared/hooks';
 import { Analytics, REDACT_EVERYTHING } from '@hasura/shared/analytics';
 import CronEventSubTable from '../../../CronTriggers/components/CronEventSubTable';
-import useGetScheduledEvents from '../../../CronTriggers/hooks/useGetScheduledEvents';
 import { ScheduledEvent } from '@hasura/shared/types';
+import { useGetScheduledEvents } from '@hasura/metadata/api';
 
 const ProcessedEvents: React.FC = () => {
   const { paginationState, setPaginationState } = usePagination({
@@ -16,7 +16,7 @@ const ProcessedEvents: React.FC = () => {
     ],
   });
 
-  const { data: rows } = useGetScheduledEvents({
+  const { data: rows, isLoading } = useGetScheduledEvents({
     type: 'one_off',
     limit: paginationState.limit,
     offset: paginationState.offset,
@@ -30,6 +30,7 @@ const ProcessedEvents: React.FC = () => {
       <div className="mt-6" data-test="event-filter-table">
         <EventsTable
           rows={rows ?? []}
+          isLoading={isLoading}
           paginationState={paginationState}
           setPaginationState={setPaginationState}
           columns={['id', 'status', 'scheduled_time', 'created_at', 'tries']}

@@ -98,8 +98,18 @@ Further reading:
 	f := migrateApplyCmd.Flags()
 	f.SortFlags = false
 
-	f.StringVar(&opts.UpMigration, "up", "", "apply all or N up migration steps")
-	f.StringVar(&opts.DownMigration, "down", "", "apply all or N down migration steps")
+	f.StringVar(
+		&opts.UpMigration,
+		"up",
+		"",
+		"apply all or N up migration steps (use --version to apply a specific migration)",
+	)
+	f.StringVar(
+		&opts.DownMigration,
+		"down",
+		"",
+		"apply all or N down migration steps (use --version --type down to roll back a specific migration)",
+	)
 	f.StringVar(&opts.GotoVersion, "goto", "", "apply migration chain up to the version specified")
 
 	f.StringVar(&opts.VersionMigration, "version", "", "only apply this particular migration")
@@ -286,50 +296,6 @@ func (o *MigrateApplyOptions) Apply() (chan MigrateApplyResult, error) {
 
 	resultChan := make(chan MigrateApplyResult)
 
-	handleError := func(err error) (string, error) {
-		var op herrors.Op = "commands.MigrateApplyOptions.Apply.handleError"
-
-		if err == nil {
-			return "", nil
-		}
-
-		var (
-			errPath     *os.PathError
-			errNotFound *errDatabaseMigrationDirectoryNotFound
-		)
-
-		switch {
-		case errors.Is(err, migrate.ErrNoChange):
-			return "nothing to apply on database: " + o.Source.Name, nil
-		case errors.As(err, &errPath):
-			// If Op is first, then log No migrations to apply
-			if errPath.Op == "first" {
-				return "nothing to apply on database: " + o.Source.Name, nil
-			}
-		case errors.As(err, &errNotFound):
-			// check if the returned error is a directory not found error
-			// ie might be because  a migrations/<source_name> directory is not found
-			// if so skip this
-			return "", herrors.E(
-				op,
-				fmt.Errorf(
-					"skipping applying migrations on database '%s', encountered: \n%s",
-					o.Source.Name,
-					errNotFound.Error(),
-				),
-			)
-		}
-
-		return "", herrors.E(
-			op,
-			fmt.Errorf(
-				"skipping applying migrations on database '%s', encountered: \n%w",
-				o.Source.Name,
-				err,
-			),
-		)
-	}
-
 	if len(o.Source.Name) == 0 && !o.EC.AllDatabases {
 		o.Source = o.EC.Source
 	}
@@ -364,7 +330,7 @@ func (o *MigrateApplyOptions) Apply() (chan MigrateApplyResult, error) {
 
 				err := o.Exec()
 				if err != nil {
-					result.Message, result.Error = handleError(err)
+					result.Message, result.Error = o.handleApplyError(err)
 				} else {
 					result.Message = "migrations applied on database: " + o.Source.Name
 				}
@@ -384,7 +350,7 @@ func (o *MigrateApplyOptions) Apply() (chan MigrateApplyResult, error) {
 
 			err := o.Exec()
 			if err != nil {
-				result.Message, result.Error = handleError(err)
+				result.Message, result.Error = o.handleApplyError(err)
 			} else {
 				result.Message = "migrations applied"
 			}
@@ -394,6 +360,62 @@ func (o *MigrateApplyOptions) Apply() (chan MigrateApplyResult, error) {
 	}
 
 	return resultChan, nil
+}
+
+// handleApplyError turns the error from applying migrations on a database into
+// the message and error reported for that database.
+func (o *MigrateApplyOptions) handleApplyError(err error) (string, error) {
+	var op herrors.Op = "commands.MigrateApplyOptions.handleApplyError"
+
+	if err == nil {
+		return "", nil
+	}
+
+	var (
+		errPath     *os.PathError
+		errNotFound *errDatabaseMigrationDirectoryNotFound
+	)
+
+	switch {
+	case errors.Is(err, migrate.ErrNoChange):
+		return "nothing to apply on database: " + o.Source.Name, nil
+	case errors.As(err, &errPath):
+		// If Op is first, then log No migrations to apply
+		if errPath.Op == "first" {
+			return "nothing to apply on database: " + o.Source.Name, nil
+		}
+	case errors.As(err, &errNotFound):
+		// check if the returned error is a directory not found error
+		// ie might be because  a migrations/<source_name> directory is not found
+		// if so skip this
+		if o.EC.AllDatabases {
+			// a database with no migrations directory has nothing to apply,
+			// it should not fail the run for every other database
+			return fmt.Sprintf(
+				"skipping applying migrations on database '%s': %s",
+				o.Source.Name,
+				errNotFound.Error(),
+			), nil
+		}
+
+		return "", herrors.E(
+			op,
+			fmt.Errorf(
+				"skipping applying migrations on database '%s', encountered: \n%s",
+				o.Source.Name,
+				errNotFound.Error(),
+			),
+		)
+	}
+
+	return "", herrors.E(
+		op,
+		fmt.Errorf(
+			"skipping applying migrations on database '%s', encountered: \n%w",
+			o.Source.Name,
+			err,
+		),
+	)
 }
 
 func (o *MigrateApplyOptions) Exec() error {
@@ -450,6 +472,11 @@ func (o *MigrateApplyOptions) Exec() error {
 
 	return nil
 }
+
+// minMistakenVersionStep is the smallest --up/--down value treated as a mistaken
+// migration version. Versions are timestamps, so they are far larger than any
+// real number of migrations.
+const minMistakenVersionStep = 1_000_000_000
 
 // Only one flag out of up, down and version can be set at a time. This function
 // checks whether that is the case and returns an error is not.
@@ -515,6 +542,22 @@ func getMigrationTypeAndStep(
 	step, err := strconv.ParseInt(stepString, 10, 64)
 	if err != nil {
 		return "", 0, herrors.E(op, fmt.Errorf("not a valid input for steps/version: %w", err))
+	}
+
+	// --up and --down take a number of migrations to apply. A count this large
+	// is almost certainly a migration version passed to the wrong flag, and
+	// running it would apply (or roll back) every migration there is.
+	if (migrationName == "up" || migrationName == "down") && step >= minMistakenVersionStep {
+		return "", 0, herrors.E(
+			op,
+			fmt.Errorf(
+				"--%s expects a number of migrations, but %d looks like a migration version; to apply a single version use --version %d --type %s",
+				migrationName,
+				step,
+				step,
+				migrationName,
+			),
+		)
 	}
 
 	return migrationName, step, nil

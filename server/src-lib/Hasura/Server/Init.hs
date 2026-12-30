@@ -256,6 +256,14 @@ mkServeOptions sor@ServeOptionsRaw {..} = do
   soPreserve401Errors <- withOptionSwitch' rsoPreserve401Errors (\case { MapEverythingTo200 -> False; Preserve401Errors -> True }, bool MapEverythingTo200 Preserve401Errors) preserve401ErrorsOption
   soServerTimeout <- withOptionDefault rsoServerTimeout serverTimeoutOption
   soLogMaskedVariables <- withOptionDefault rsoLogMaskedVariables logMaskedVariablesOption
+  -- Kronor: this fork first had this setting, inverted, as
+  -- HASURA_GRAPHQL_LOG_PREPARED_ARGUMENTS. Keep honouring it when the new
+  -- setting is absent: ignoring it would silently put the values back in logs.
+  legacyLogPreparedArguments <- considerEnv @_ @Bool "HASURA_GRAPHQL_LOG_PREPARED_ARGUMENTS"
+  let logMaskedPreparedArgumentsOption' = case legacyLogPreparedArguments of
+        Just False -> logMaskedPreparedArgumentsOption {_default = Server.Logging.LogMaskedPreparedArgumentsEnabled}
+        _ -> logMaskedPreparedArgumentsOption
+  soLogMaskedPreparedArguments <- withOptionDefault rsoLogMaskedPreparedArguments logMaskedPreparedArgumentsOption'
   soRelayMode <- withOptionSwitch' rsoRelayMode (isRelayEnabled, bool RelayModeDisabled RelayModeEnabled) enableRelayOption
   soRemoteSchemaHealingInterval <- withOptionDefault rsoRemoteSchemaHealingInterval remoteSchemaHealingIntervalOption
   pure ServeOptions {..}

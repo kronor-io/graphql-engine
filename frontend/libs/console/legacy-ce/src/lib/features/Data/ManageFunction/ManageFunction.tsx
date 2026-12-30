@@ -65,16 +65,20 @@ export const ManageFunction: React.FC = () => {
   const { currentSource } = useDataSourceContext();
   const urlData = useFunctionURLParameters();
 
-  const currentFunction: MetadataFunction | undefined =
-    urlData.querystringParseResult === 'success' && urlData.qualifiedFunction
-      ? currentSource.functions?.find((fn) =>
-          areTablesEqual(fn.function, urlData.qualifiedFunction!),
-        )
+  const qualifiedFunction =
+    urlData.querystringParseResult === 'success'
+      ? urlData.qualifiedFunction
       : undefined;
+
+  const currentFunction: MetadataFunction | undefined = qualifiedFunction
+    ? currentSource.functions?.find((fn) =>
+        areTablesEqual(fn.function, qualifiedFunction),
+      )
+    : undefined;
 
   if (!currentFunction) {
     return (
-      <div className="p-6">
+      <div className="px-6 py-5">
         <IndicatorCard status="negative" showIcon>
           Function not found
         </IndicatorCard>
@@ -90,7 +94,7 @@ export const ManageFunction: React.FC = () => {
   );
 };
 
-export const ManageFunctionTabs = ({
+const ManageFunctionTabs = ({
   source,
   currentFunction,
 }: {
@@ -109,10 +113,15 @@ export const ManageFunctionTabs = ({
     });
 
   return (
-    <div className="w-full p-6">
+    <div className="w-full px-6 py-5">
       <Breadcrumbs
         items={[
-          { title: source.name, icon: <FaDatabase /> },
+          { title: 'Data', url: dataRoutes.manageDatabase },
+          {
+            title: source.name,
+            icon: <FaDatabase />,
+            url: dataRoutes.manageDatabaseSource(source.name),
+          },
           {
             title: functionDisplayName({
               dataSourceName: source.name,
@@ -120,7 +129,6 @@ export const ManageFunctionTabs = ({
             }),
             icon: <TbMathFunction className="text-muted mr-1" />,
           },
-          'Manage',
         ]}
       />
       <Heading source={source} qualifiedFunction={currentFunction.function} />
@@ -130,7 +138,7 @@ export const ManageFunctionTabs = ({
           navigate(
             dataRoutes.manageFunction(
               source.name,
-              currentFunction.function!,
+              currentFunction.function,
               _operation,
             ),
           );

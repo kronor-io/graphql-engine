@@ -28,7 +28,7 @@ export const findIfSubStringExists = (
   return originalString.toLowerCase().includes(subString.toLocaleLowerCase());
 };
 
-export const schemaRegsitryLuxDataEndpoint = endpoints.schemaRegistry;
+const schemaRegsitryLuxDataEndpoint = endpoints.schemaRegistry;
 
 export const schemaRegsitryControlPlaneClient = createControlPlaneClient(
   schemaRegsitryLuxDataEndpoint,
@@ -92,13 +92,10 @@ export const schemaTransformFn = (
   const roleBasedSchemas: RoleBasedSchema[] = [];
 
   const prevSchemaDiff = data.diff_with_previous_schema;
-  let changes: SchemaChange[] | undefined = [];
-
-  if (prevSchemaDiff?.length > 0) {
-    changes = [...(prevSchemaDiff[0]?.schema_diff_data || [])];
-  } else {
-    changes = undefined;
-  }
+  const changes: SchemaChange[] | undefined =
+    prevSchemaDiff?.length > 0
+      ? [...(prevSchemaDiff[0]?.schema_diff_data || [])]
+      : undefined;
 
   const roleBasedSchema: RoleBasedSchema = {
     id: data.id,

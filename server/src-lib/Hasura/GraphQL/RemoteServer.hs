@@ -31,7 +31,6 @@ import Hasura.Authentication.Session (mkClientHeadersForward, sessionVariablesTo
 import Hasura.Authentication.User (UserInfo, _uiSession)
 import Hasura.Base.Error
 import Hasura.GraphQL.Parser qualified as P (oneOfDirective)
-import Hasura.GraphQL.Parser.Monad (Parse)
 import Hasura.GraphQL.Parser.Name qualified as GName
 import Hasura.GraphQL.Schema.Common
 import Hasura.GraphQL.Schema.Remote (buildRemoteParser)
@@ -151,7 +150,7 @@ stitchIntrospection introspection rsDef@ValidatedRemoteSchemaDef {..} = do
   void
     $ runMemoizeT
     $ runRemoteSchema minimumValidContext Options.RemoteForwardAccurately
-    $ buildRemoteParser @_ @_ @Parse
+    $ buildRemoteParser
       _rscIntroOriginal
       mempty -- remote relationships
       remoteSchemaInfo
@@ -249,7 +248,7 @@ execRemoteGQWithHeaders tracesPropagator headers rsdef gqlReq@GQLReq {..} = do
           & set HTTP.body (HTTP.RequestBodyLBS $ J.encode gqlReqUnparsed)
           & set HTTP.timeout (HTTP.responseTimeoutMicro (timeout * 1000000))
 
-  manager <- askHTTPManager
+  manager <- askTenantHTTPManager
   Tracing.traceHTTPRequest tracesPropagator req \req' -> do
     (time, res) <- withElapsedTime $ liftIO $ try $ HTTP.httpLbs req' manager
     resp <- onLeft res (throwRemoteSchemaHttp webhookEnvRecord)

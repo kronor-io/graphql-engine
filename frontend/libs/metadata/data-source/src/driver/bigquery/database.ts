@@ -6,11 +6,10 @@ import {
   getSupportedOperators,
   getTableColumnInfos,
 } from './introspection';
-import { getTableRows } from './query';
+import { getDefaultQueryRoot, getTableRows } from './query';
 import { isBigQueryTable } from './utils';
 import {
   bigquerySupportedFeatures,
-  BigQueryTable,
   DataTypeScalars,
   DataTypeToSQLTypeMap,
   bigQueryCapabilities,
@@ -28,7 +27,7 @@ import { validateInputRowValues } from '../common/validation';
 // An example string it matches: CREATE TABLE myschema.user(id serial primary key, name text);
 // type = table, schema = myschema, nameWithSchema = user, partition = undefined
 const createSQLRegex =
-  /create\s*(?:|or\s*replace)\s*(?<type>view|table|function)\s*(?:\s*if*\s*not\s*exists\s*)?((?<schema>\"?\w+\"?)\.(?<nameWithSchema>\"?\w+\"?)|(?<name>\"?\w+\"?))\s*(?<partition>partition\s*of)?/gim;
+  /create\s*(?:|or\s*replace)\s*(?<type>view|table|function)\s*(?:\s*if*\s*not\s*exists\s*)?((?<schema>"?\w+"?)\.(?<nameWithSchema>"?\w+"?)|(?<name>"?\w+"?))\s*(?<partition>partition\s*of)?/gim;
 
 export const bigquery: Database = {
   introspection: {
@@ -55,15 +54,12 @@ export const bigquery: Database = {
     getTableRows,
   },
   modify: {
-    insertRows: insertRowsCurry(validateInputRowValues, ''),
-    updateRows: updateRowsCurry(validateInputRowValues, ''),
-    deleteRows: deleteRowsCurry(''),
+    insertRows: insertRowsCurry(validateInputRowValues, getDefaultQueryRoot),
+    updateRows: updateRowsCurry(validateInputRowValues, getDefaultQueryRoot),
+    deleteRows: deleteRowsCurry(getDefaultQueryRoot),
   },
   config: {
-    getDefaultQueryRoot: ({ table }) => {
-      const { name, dataset } = table as BigQueryTable;
-      return `${dataset}_${name}`;
-    },
+    getDefaultQueryRoot,
     getSupportedQueryTypes: () => {
       return ['select'];
     },

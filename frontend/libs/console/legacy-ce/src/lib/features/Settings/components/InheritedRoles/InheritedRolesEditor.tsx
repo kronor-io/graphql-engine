@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import { Card, Flex, Strong } from '@radix-ui/themes';
 import {
   Button,
@@ -47,23 +47,44 @@ const InheritedRolesEditor: React.FC<EditorProps> = ({
 
   const [options, setOptions] = useState(defaultValues);
 
-  useEffect(() => {
+  // The editor mirrors these props into local, editable state. When any of them
+  // change we re-sync by adjusting state during render (guarded by the previous
+  // values) instead of in an effect, which avoids a cascading render:
+  // https://react.dev/learn/you-might-not-need-an-effect#adjusting-some-state-when-a-prop-changes
+  const [prevSyncedProps, setPrevSyncedProps] = useState({
+    inheritedRoleName: props.inheritedRoleName,
+    inheritedRole: props.inheritedRole,
+    isCollapsed: props.isCollapsed,
+    allRoles,
+  });
+  if (
+    prevSyncedProps.inheritedRoleName !== props.inheritedRoleName ||
+    prevSyncedProps.inheritedRole !== props.inheritedRole ||
+    prevSyncedProps.isCollapsed !== props.isCollapsed ||
+    prevSyncedProps.allRoles !== allRoles
+  ) {
+    setPrevSyncedProps({
+      inheritedRoleName: props.inheritedRoleName,
+      inheritedRole: props.inheritedRole,
+      isCollapsed: props.isCollapsed,
+      allRoles,
+    });
     setInheritedRoleName(props.inheritedRoleName);
     setInheritedRole(props.inheritedRole);
     setIsCollapsed(props.isCollapsed);
     const updatedMode = props.inheritedRole ? 'edit' : 'create';
     setMode(updatedMode);
+    // the role set of the role being synced to, not of the previous one
     setOptions(
-      allRoles.filter((role) => inheritedRole?.role_set.includes(role)),
+      allRoles.filter((role) => props.inheritedRole?.role_set.includes(role)),
     );
-  }, [
-    props.inheritedRoleName,
-    props.inheritedRole,
-    props.isCollapsed,
-    allRoles,
-  ]);
+  }
 
   const [filterText, setFilterText] = useState('');
+
+  const filteredRoles = allRoles.filter((role) =>
+    role.toLowerCase().includes(filterText.trim().toLowerCase()),
+  );
 
   const filterTextChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     e.persist();
@@ -156,13 +177,17 @@ const InheritedRolesEditor: React.FC<EditorProps> = ({
                 </Button>
               </div>
               <div>
-                {!options.length ? (
+                {/* the roles that can be picked, not the picked ones */}
+                {!allRoles.length ? (
                   'No singular/Non-inherited Roles available'
+                ) : !filteredRoles.length ? (
+                  'No roles match the filter'
                 ) : (
                   <CheckboxGroup
                     disabled={isSaving}
                     onChange={checkboxValueChange}
-                    options={allRoles.map((option) => ({
+                    // the roles hidden by the filter stay selected
+                    options={filteredRoles.map((option) => ({
                       label: option,
                       value: option,
                     }))}

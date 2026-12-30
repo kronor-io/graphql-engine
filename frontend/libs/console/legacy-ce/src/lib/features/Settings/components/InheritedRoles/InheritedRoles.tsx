@@ -3,7 +3,6 @@ import { Analytics, REDACT_EVERYTHING } from '@hasura/shared/analytics';
 import InheritedRolesTable from './InheritedRolesTable';
 import { RoleActionsInterface } from './types';
 import InheritedRolesEditor from './InheritedRolesEditor';
-import { getConfirmation } from '@hasura/shared/utils';
 import {
   useInconsistentMetadata,
   useMetadata,
@@ -17,9 +16,14 @@ import {
   InconsistentObjectInheritedRole,
   InheritedRole,
 } from '@hasura/shared/types';
-import { SkeletonList, Text } from '@hasura/shared/ui';
+import {
+  SkeletonList,
+  Text,
+  useDestructiveConfirm,
+  PageTitle,
+} from '@hasura/shared/ui';
 import { MetadataSelectors } from '@hasura/metadata/helpers';
-import { Flex, Heading } from '@radix-ui/themes';
+import { Flex } from '@radix-ui/themes';
 
 export const ActionContext = React.createContext<RoleActionsInterface>(
   {} as RoleActionsInterface,
@@ -27,9 +31,10 @@ export const ActionContext = React.createContext<RoleActionsInterface>(
 
 const InheritedRoles: React.FC = () => {
   const navigate = useNavigate();
-  const deleteInheritedRole = useDropInheritedRole();
+  const { mutateAsync: deleteInheritedRole } = useDropInheritedRole();
   const addInheritedRole = useAddInheritedRole();
   const updateInheritedRole = useUpdateInheritedRole();
+  const destructiveConfirm = useDestructiveConfirm();
 
   const { data: meta, isLoading: metadataLoading } = useMetadata();
   const {
@@ -39,11 +44,6 @@ const InheritedRoles: React.FC = () => {
   } = useInconsistentMetadata();
   const allRoles = MetadataSelectors.getRoles(meta?.metadata);
   const inheritedRoles = meta?.metadata.inherited_roles ?? [];
-  const inconsistentInheritedRoles: InconsistentObjectInheritedRole[] =
-    inconsistentMetadata?.inconsistent_objects?.filter(
-      (io) =>
-        'type' in io && io.type === 'inherited role permission inconsistency',
-    ) ?? [];
 
   const [inheritedRoleName, setInheritedRoleName] = useState('');
   const [inheritedRole, setInheritedRole] = useState<InheritedRole | null>(
@@ -78,13 +78,18 @@ const InheritedRoles: React.FC = () => {
   };
 
   const onDelete = (role: InheritedRole) => {
-    const confirmMessage = `This will delete the inherited role "${role?.role_name}"`;
-    const isOk = getConfirmation(confirmMessage);
-    if (isOk) {
-      deleteInheritedRole(role.role_name).finally(() => {
-        refetchInconsistentMetadata();
-      });
-    }
+    destructiveConfirm({
+      resourceName: role?.role_name,
+      resourceType: 'inherited role',
+      destroyTerm: 'delete',
+      onConfirm: async () =>
+        deleteInheritedRole(role.role_name)
+          .then(() => true)
+          .catch(() => false)
+          .finally(() => {
+            refetchInconsistentMetadata();
+          }),
+    });
   };
 
   const onSave = async (role: InheritedRole) => {
@@ -93,20 +98,32 @@ const InheritedRoles: React.FC = () => {
       resetState();
     };
     if (inheritedRole) {
-      updateInheritedRole(role.role_name, role.role_set).finally(onComplete);
+      return updateInheritedRole(role.role_name, role.role_set).finally(
+        onComplete,
+      );
     } else {
-      addInheritedRole(role.role_name, role.role_set).finally(onComplete);
+      return addInheritedRole(role.role_name, role.role_set).finally(
+        onComplete,
+      );
     }
   };
 
   useEffect(() => {
-    if (inconsistentInheritedRoles?.length) {
+    // Computed inside the effect so the `?? []` fallback doesn't create a new
+    // array identity on every render (which would re-run the effect each time).
+    const inconsistentInheritedRoles: InconsistentObjectInheritedRole[] =
+      inconsistentMetadata?.inconsistent_objects?.filter(
+        (io) =>
+          'type' in io && io.type === 'inherited role permission inconsistency',
+      ) ?? [];
+
+    if (inconsistentInheritedRoles.length) {
       // redirection will happen when there is an inconsitency detected for the first time
       // second time inherited roles page will load as expected
       // whenever there is an updation/ creation cause the inconsistency, it will redirect to status page once
       navigate(METADATA_STATUS_PATH);
     }
-  }, [inconsistentInheritedRoles]);
+  }, [inconsistentMetadata, navigate]);
 
   const isFetching =
     (!meta || !inconsistentMetadata) &&
@@ -114,10 +131,8 @@ const InheritedRoles: React.FC = () => {
 
   return (
     <Analytics name="InheritedRoles" {...REDACT_EVERYTHING}>
-      <Flex direction="column" gap="4" className="p-4">
-        <Heading size="6" color="gray">
-          Inherited Roles
-        </Heading>
+      <Flex direction="column" gap="4" className="px-6 py-5">
+        <PageTitle>Inherited Roles</PageTitle>
         <Text as="p">
           Inherited roles will combine the permissions of 2 or more roles.
         </Text>

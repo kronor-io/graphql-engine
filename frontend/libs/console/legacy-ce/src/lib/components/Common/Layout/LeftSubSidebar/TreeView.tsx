@@ -1,7 +1,7 @@
-import React, { ReactElement, useEffect, useMemo, useState } from 'react';
-import { Link } from 'react-router';
+import React, { ReactElement, useMemo, useState } from 'react';
 import { FaDatabase } from 'react-icons/fa';
-import { Em, Flex, Text } from '@radix-ui/themes';
+import { Flex, Text } from '@radix-ui/themes';
+import { RelativeLink } from '@hasura/shared/ui';
 
 type CollapsibleItemsProps = {
   source: string;
@@ -20,12 +20,17 @@ const CollapsibleItems: React.FC<CollapsibleItemsProps> = ({
   defaultOpen = false,
 }) => {
   const [isOpen, setIsOpen] = useState(defaultOpen);
+  const [prevDefaultOpen, setPrevDefaultOpen] = useState(defaultOpen);
 
-  useEffect(() => {
+  // Keep the open state in sync with the `defaultOpen` prop by adjusting state
+  // during render instead of in an effect (avoids a cascading render):
+  // https://react.dev/learn/you-might-not-need-an-effect#adjusting-some-state-when-a-prop-changes
+  if (prevDefaultOpen !== defaultOpen) {
+    setPrevDefaultOpen(defaultOpen);
     setIsOpen(defaultOpen);
-  }, [defaultOpen]);
+  }
   return (
-    <div className="max-h-[360px] overflow-y-auto">
+    <div>
       <Flex
         onClick={() => setIsOpen((prev) => !prev)}
         onKeyDown={() => setIsOpen((prev) => !prev)}
@@ -34,25 +39,34 @@ const CollapsibleItems: React.FC<CollapsibleItemsProps> = ({
         className="cursor-pointer"
         gap="2"
       >
-        <FaDatabase /> <Text weight="medium">{source}</Text>
+        <FaDatabase className="shrink-0" />{' '}
+        <Text weight="medium" className="truncate" title={source}>
+          {source}
+        </Text>
       </Flex>
       {isOpen ? (
         <Flex direction="column" gap="1" className="pl-6">
           {items.map(({ name }) => (
-            <Link key={name} to={getServiceEntityLink(name)} data-test={name}>
-              <Text
-                size="2"
-                color={
-                  currentItem && currentItem.name === name ? 'indigo' : 'gray'
-                }
-                data-test={`action-sidebar-links-${name}`}
-              >
-                <Flex align="center" gap="2">
-                  {icon}
+            <RelativeLink
+              key={name}
+              to={getServiceEntityLink(name)}
+              data-test={name}
+              className="block min-w-0"
+              size="2"
+              color={
+                currentItem && currentItem.name === name ? 'indigo' : 'gray'
+              }
+              weight={
+                currentItem && currentItem.name === name ? 'medium' : 'regular'
+              }
+            >
+              <Flex align="center" gap="2" className="min-w-0">
+                <span className="flex shrink-0">{icon}</span>
+                <span className="truncate" title={name}>
                   {name}
-                </Flex>
-              </Text>
-            </Link>
+                </span>
+              </Flex>
+            </RelativeLink>
           ))}
         </Flex>
       ) : null}
@@ -60,7 +74,7 @@ const CollapsibleItems: React.FC<CollapsibleItemsProps> = ({
   );
 };
 
-export type SourceItem = {
+type SourceItem = {
   name: string;
   source: string;
 };
@@ -97,8 +111,13 @@ export const TreeView: React.FC<TreeViewProps> = ({
 
   if (items.length === 0) {
     return (
-      <Text as="div" data-test="sidebar-no-services">
-        <Em>No {service} available</Em>
+      <Text
+        className="italic"
+        align="center"
+        as="div"
+        data-test="sidebar-no-services"
+      >
+        No {service} available
       </Text>
     );
   }

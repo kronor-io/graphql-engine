@@ -1,14 +1,8 @@
 import { useEffect, useRef } from 'react';
-import { Code, Flex } from '@radix-ui/themes';
+import { Flex } from '@radix-ui/themes';
 import { InputCustomEvent } from './TextInput';
 import { ColumnRowInput } from './ColumnRowInput';
-import { SupportedDriver } from '@hasura/shared/types';
-import {
-  columnDataType,
-  isDataType,
-  TableColumn,
-  TableColumnTypeMap,
-} from '@hasura/metadata/data-source';
+import { TableColumn } from '@hasura/metadata/data-source';
 import { Text, Radio } from '@hasura/shared/ui';
 
 type RowValue = {
@@ -23,13 +17,18 @@ export type ColumnRowProps = {
   isDefaultDisabled: boolean;
   label: string;
   name: string;
+  /** the database type, shown next to the input */
   dataType: TableColumn['dataType'];
+  /** the generic data type, which picks the input */
+  consoleDataType: TableColumn['consoleDataType'];
+  /** the element data type of an array column */
+  arrayItemType?: TableColumn['arrayItemType'];
   onChange: ({ columnName, selectionType, value }: RowValue) => void;
   resetToken: string;
   placeholder: string;
-  driver: SupportedDriver;
-  supportedDataTypes: TableColumnTypeMap | undefined;
   initialValue?: unknown;
+  /** allowed values when the column references an enum table */
+  enumValues?: string[];
 };
 
 export const ColumnRow = ({
@@ -42,9 +41,10 @@ export const ColumnRow = ({
   resetToken,
   placeholder,
   dataType,
-  driver,
-  supportedDataTypes,
+  consoleDataType,
+  arrayItemType,
   initialValue,
+  enumValues,
 }: ColumnRowProps) => {
   const hasInitialValue = initialValue !== undefined && initialValue !== null;
   const valueId = `${name}-value`;
@@ -53,6 +53,18 @@ export const ColumnRow = ({
 
   const valueRadioRef = useRef<HTMLInputElement>(null);
   const valueInputRef = useRef<HTMLInputElement>(null);
+
+  // The reset effect below must run only when `resetToken` changes, but it
+  // needs the latest `onChange`/`name` (which the parent recreates on every
+  // render). Keep them in refs so they stay current without re-triggering the
+  // effect. The refs are updated in their own effect (updating a ref during
+  // render is not allowed).
+  const onChangeRef = useRef(onChange);
+  const nameRef = useRef(name);
+  useEffect(() => {
+    onChangeRef.current = onChange;
+    nameRef.current = name;
+  });
 
   const checkValueRadio = () => {
     if (valueRadioRef.current) {
@@ -64,11 +76,17 @@ export const ColumnRow = ({
     checkValueRadio();
   };
 
+  const previousResetToken = useRef(resetToken);
   useEffect(() => {
+    // This effect also runs on mount (and is replayed in StrictMode).
+    // Only an explicit Reset should clear the prefilled row values.
+    if (previousResetToken.current === resetToken) return;
+    previousResetToken.current = resetToken;
+
     if (valueInputRef.current && !!valueInputRef.current.value) {
       valueInputRef.current.value = '';
-      onChange({
-        columnName: name,
+      onChangeRef.current({
+        columnName: nameRef.current,
         selectionType: 'default',
         value: '',
       });
@@ -98,10 +116,7 @@ export const ColumnRow = ({
       valueInputRef.current.value = '';
     }
 
-    const value =
-      supportedDataTypes && isDataType(supportedDataTypes, dataType, 'boolean')
-        ? false
-        : undefined;
+    const value = consoleDataType === 'boolean' ? false : undefined;
 
     onChange({
       columnName: name,
@@ -114,9 +129,22 @@ export const ColumnRow = ({
   const _isDefaultDisabled = isDisabled || isDefaultDisabled;
 
   return (
-    <Flex direction="row" align="center" gap="2">
-      <Flex className="w-3/12" align="center" justify="between">
-        <Text as="label" htmlFor={valueId} weight="medium">
+    // Rows align to the top so the label, radios and type stay on the first
+    // line of a multi-line input (arrays, an expanded editor).
+    <Flex direction="row" align="start" gap="3">
+      <Flex
+        className="w-3/12 min-w-0 min-h-(--space-6)"
+        align="center"
+        justify="between"
+        gap="2"
+      >
+        <Text
+          as="label"
+          htmlFor={valueId}
+          weight="medium"
+          truncate
+          title={label}
+        >
           {label}
         </Text>
         <Radio
@@ -130,9 +158,11 @@ export const ColumnRow = ({
           tabIndex={1}
         />
       </Flex>
-      <div className="w-5/12">
+      <div className="w-5/12 min-w-0">
         <ColumnRowInput
-          dataType={columnDataType(dataType)}
+          consoleDataType={consoleDataType}
+          arrayItemType={arrayItemType}
+          dataType={dataType}
           name={name}
           onChange={onValueChange}
           onInput={checkValueRadio}
@@ -141,11 +171,11 @@ export const ColumnRow = ({
           placeholder={placeholder}
           onValueChange={onValueChange}
           onCheckValueRadio={onCheckValueRadio}
-          driver={driver}
           initialValue={initialValue}
+          enumValues={enumValues}
         />
       </div>
-      <Flex align="center" gap="3" className="w-4/12">
+      <Flex align="center" gap="3" className="w-4/12 min-w-0 min-h-(--space-6)">
         <Radio
           id={nullId}
           name={name}
@@ -166,9 +196,9 @@ export const ColumnRow = ({
         >
           Default
         </Radio>
-        <Code size="1" variant="ghost">
-          ({typeof dataType === 'string' ? dataType : dataType.name})
-        </Code>
+        <Text size="1" color="gray" truncate className="font-mono">
+          {typeof dataType === 'string' ? dataType : dataType.name}
+        </Text>
       </Flex>
     </Flex>
   );

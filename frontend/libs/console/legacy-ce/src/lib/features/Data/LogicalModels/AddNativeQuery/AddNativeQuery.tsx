@@ -6,6 +6,7 @@ import {
   useConsoleForm,
   hasuraToast,
   Separator,
+  showErrorNotification,
 } from '@hasura/shared/ui';
 import { NativeQuery } from '@hasura/shared/types';
 import { MetadataWrapper } from '../../components';
@@ -60,7 +61,7 @@ export const AddNativeQuery = ({
       }
     });
     return () => subscription.unsubscribe();
-  }, [watch]);
+  }, [watch, setValue]);
 
   const { trackNativeQuery, isPending: isSaving } = useTrackNativeQuery();
 
@@ -88,9 +89,8 @@ export const AddNativeQuery = ({
         push(Routes.NativeQueries);
       },
       onError: (err) => {
-        hasuraToast({
-          type: 'error',
-          message: err.message,
+        showErrorNotification({
+          error: err,
           title: 'Track Native Query',
           //toastOptions: { duration: 2000 },
         });
@@ -174,7 +174,7 @@ function useDefaultFormValues({
             ),
           }
         : {},
-    [mode],
+    [mode, editDetails?.dataSourceName, editDetails?.nativeQuery],
   );
 
   const defaultFormValues = _defaultFormValues;

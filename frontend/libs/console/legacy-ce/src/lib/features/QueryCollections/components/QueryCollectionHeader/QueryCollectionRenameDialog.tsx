@@ -6,6 +6,7 @@ import {
   useConsoleForm,
   hasuraToast,
   DialogFooter,
+  showErrorNotification,
 } from '@hasura/shared/ui';
 import { Analytics, REDACT_EVERYTHING } from '@hasura/shared/analytics';
 import { useRenameQueryCollection } from '@hasura/metadata/api';
@@ -33,7 +34,11 @@ export const QueryCollectionRenameDialog: React.FC<
   const name = watch('name');
 
   return (
-    <Form onSubmit={() => {}}>
+    <Form
+      onSubmit={() => {
+        /* noop */
+      }}
+    >
       <Dialog title="Rename Collection" onClose={onClose}>
         <>
           <Analytics name="QueryCollectionRenameDialog" {...REDACT_EVERYTHING}>
@@ -70,10 +75,9 @@ export const QueryCollectionRenameDialog: React.FC<
                       type: 'manual',
                       message: (error as Error).message,
                     });
-                    hasuraToast({
-                      type: 'error',
+                    showErrorNotification({
                       title: 'Error renaming collection',
-                      message: (error as Error).message,
+                      error,
                     });
                   },
                 });

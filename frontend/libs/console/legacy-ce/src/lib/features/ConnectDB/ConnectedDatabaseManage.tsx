@@ -1,5 +1,5 @@
 import React, { useEffect } from 'react';
-import { Flex, Heading } from '@radix-ui/themes';
+import { Flex } from '@radix-ui/themes';
 import { ManageAgents } from '../ManageAgents';
 import {
   Breadcrumbs,
@@ -8,6 +8,7 @@ import {
   IconTooltip,
   Separator,
   Text,
+  PageTitle,
 } from '@hasura/shared/ui';
 import { Analytics, REDACT_EVERYTHING } from '@hasura/shared/analytics';
 import VPCBanner from './components/VPCBanner';
@@ -56,7 +57,11 @@ const ConnectedDatabaseManage: React.FC = () => {
       navigate(dataRoutes.connectDatabase());
       autoRedirectedToConnectPage = true;
     }
-  }, [sourcesFromMetadata?.length, isFetching]);
+    // `navigate` is stable (react-router) and the redirect body is idempotent
+    // (guarded by the module-level `autoRedirectedToConnectPage`), so including
+    // the full `sourcesFromMetadata` object is safe — it fires at most one
+    // navigation regardless of metadata re-fetches.
+  }, [sourcesFromMetadata, isFetching, navigate]);
 
   const { show: shouldShowVPCBanner, dismiss: dismissVPCBanner } =
     useVPCBannerVisibility();
@@ -67,16 +72,14 @@ const ConnectedDatabaseManage: React.FC = () => {
 
   return (
     <Analytics name="ConnectedDatabaseManagePage" {...REDACT_EVERYTHING}>
-      <div className="p-6" data-test="manage-database-section">
+      <div className="px-6 py-5" data-test="manage-database-section">
         <Breadcrumbs items={crumbs} />
 
-        <div className="mt-4">
+        <div className="mt-2">
           <Flex className="manage-db-header" align="center" gap="2">
             {/* data-testid is the e2e hook the smoke test uses for the Data tab. */}
-            <Heading size="4" data-testid="Data Manager">
-              Data Manager
-            </Heading>
-            <Button mode="primary" size="1" onClick={onClickConnectDB}>
+            <PageTitle data-testid="Data Manager">Data Manager</PageTitle>
+            <Button mode="primary" onClick={onClickConnectDB}>
               Connect Database
             </Button>
           </Flex>

@@ -15,7 +15,7 @@ import {
 } from './utils';
 import { Tree, TreeProps } from '@hasura/shared/ui';
 
-export interface RemoteSchemaTreeProps extends Pick<
+interface RemoteSchemaTreeProps extends Pick<
   TreeProps<TreeNode>,
   'checkable' | 'className'
 > {
@@ -62,7 +62,15 @@ export const RemoteSchemaTree = ({
       }
     }
     return tree;
-  }, [relationshipFields, schema, rootFields, fields, selectedOperation]);
+  }, [
+    relationshipFields,
+    schema,
+    rootFields,
+    fields,
+    selectedOperation,
+    setRelationshipFields,
+    showOnlySelectable,
+  ]);
 
   const expandedKeys = useMemo(
     () => getExpandedKeys(relationshipFields),

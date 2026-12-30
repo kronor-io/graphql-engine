@@ -1,12 +1,14 @@
 import React from 'react';
-import { getConfirmation } from '@hasura/shared/utils';
-import useDeleteScheduledEvent from '../../hooks/useDeleteScheduledEvent';
+import { useDestructiveConfirm } from '@hasura/shared/ui';
 import { usePagination } from '@hasura/shared/hooks';
-import useGetScheduledEvents from '../../hooks/useGetScheduledEvents';
 import EventsTable from '../../../components/EventsTable';
 import { Analytics, REDACT_EVERYTHING } from '@hasura/shared/analytics';
 import type { CronTrigger, ScheduledEvent } from '@hasura/shared/types';
 import CronEventSubTable from '../CronEventSubTable';
+import {
+  useGetScheduledEvents,
+  useDeleteScheduledEvent,
+} from '@hasura/metadata/api';
 
 type Props = {
   currentTrigger: CronTrigger;
@@ -22,7 +24,7 @@ const PendingEvents: React.FC<Props> = ({ currentTrigger }) => {
       },
     ],
   });
-  const { data: rows } = useGetScheduledEvents({
+  const { data: rows, isLoading } = useGetScheduledEvents({
     trigger_name: currentTrigger.name,
     type: 'cron',
     limit: paginationState.limit,
@@ -32,24 +34,31 @@ const PendingEvents: React.FC<Props> = ({ currentTrigger }) => {
     order_by: paginationState.sorts,
   });
 
-  const cancelEvent = useDeleteScheduledEvent();
+  const { mutateAsync: cancelEvent } = useDeleteScheduledEvent();
+  const destructiveConfirm = useDestructiveConfirm();
 
   const onCancelCronTrigger = (
     id: string,
     scheduledAt: string | Date | number,
     onSuccess?: () => void,
   ) => {
-    const shouldCancelEvent = getConfirmation(
-      `This will delete the "${id}" of cron trigger "${currentTrigger.name}" scheduled for "${scheduledAt}"`,
-    );
-    if (shouldCancelEvent) {
-      cancelEvent({
-        event_id: id,
-        type: 'cron',
-      }).then(() => {
-        onSuccess?.();
-      });
-    }
+    destructiveConfirm({
+      resourceName: id,
+      resourceType: 'scheduled event',
+      destroyTerm: 'delete',
+      appendTerm: `This cron event of "${currentTrigger.name}" is scheduled for "${scheduledAt}".`,
+      onConfirm: () => {
+        return cancelEvent({
+          event_id: id,
+          type: 'cron',
+        })
+          .then(() => {
+            onSuccess?.();
+            return true;
+          })
+          .catch(() => false);
+      },
+    });
   };
 
   return (
@@ -57,6 +66,7 @@ const PendingEvents: React.FC<Props> = ({ currentTrigger }) => {
       <div className="mt-6" data-test="event-filter-table">
         <EventsTable
           rows={rows ?? []}
+          isLoading={isLoading}
           paginationState={paginationState}
           setPaginationState={setPaginationState}
           onCancelEvent={onCancelCronTrigger}

@@ -19,7 +19,7 @@ export type DefaultPermissionValues = PermissionsSchema & {
   operators?: Record<string, unknown>;
 };
 
-export const getCheckType = (
+const getCheckType = (
   check?: Record<string, unknown> | null,
 ): 'none' | 'no_checks' | 'custom' => {
   if (!check) {
@@ -37,27 +37,17 @@ interface GetRowCountArgs {
   currentQueryPermissions?: SelectPermissionDefinition;
 }
 
-export const getRowCount = ({ currentQueryPermissions }: GetRowCountArgs) => {
+const getRowCount = ({ currentQueryPermissions }: GetRowCountArgs) => {
   return currentQueryPermissions?.limit
     ? String(currentQueryPermissions.limit)
     : '';
-};
-
-interface GetCheckArgs {
-  currentQueryPermissions?: Record<string, any>;
-  type: 'check' | 'filter';
-}
-
-export const getCheck = ({ currentQueryPermissions, type }: GetCheckArgs) => {
-  const check = currentQueryPermissions?.[type];
-  return check ? JSON.stringify(check) : '';
 };
 
 interface GetPresetArgs {
   currentQueryPermissions?: Record<string, any>;
 }
 
-export const getPresets = ({ currentQueryPermissions }: GetPresetArgs) => {
+const getPresets = ({ currentQueryPermissions }: GetPresetArgs) => {
   const set = Object.entries(currentQueryPermissions?.set || {}) as Array<
     [string, string]
   >;
@@ -89,7 +79,7 @@ const getColumns = (
   }, {});
 };
 
-export const createPermission = {
+const createPermission = {
   insert: (
     permission: InsertPermissionDefinition,
     tableColumns: TableColumn[],
@@ -136,8 +126,8 @@ export const createPermission = {
     });
     const aggregationEnabled: boolean = permission?.allow_aggregations || false;
     const customRootFieldEnabled =
-      Boolean(permission.query_root_fields?.length) ||
-      Boolean(permission.subscription_root_fields?.length);
+      Array.isArray(permission.query_root_fields) ||
+      Array.isArray(permission.subscription_root_fields);
 
     const selectPermissions: Partial<DefaultPermissionValues> = {
       // Needs to be cast to const for the zod schema to accept it as a literal for the discriminated union
@@ -150,8 +140,8 @@ export const createPermission = {
       aggregationEnabled,
       operators: ops,
       customRootFieldEnabled,
-      query_root_fields: permission.query_root_fields ?? [],
-      subscription_root_fields: permission.subscription_root_fields ?? [],
+      query_root_fields: permission.query_root_fields ?? null,
+      subscription_root_fields: permission.subscription_root_fields ?? null,
       comment: permission.comment ?? '',
     };
 
@@ -218,7 +208,7 @@ interface GetCurrentPermissionArgs {
   queryType: DataQueryType;
 }
 
-export const getCurrentPermission = ({
+const getCurrentPermission = ({
   table,
   roleName,
   queryType,
