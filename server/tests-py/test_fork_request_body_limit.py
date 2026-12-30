@@ -1,11 +1,15 @@
 """
 Black-box tests for the fork's Request Body Size Limit feature.
 
-The engine enforces a maximum request body size on all endpoints except
-/v1/metadata. Configured via HASURA_GRAPHQL_MAX_REQUEST_BODY_LENGTH.
+The engine enforces a maximum request body size, from which admins are exempt on
+the endpoints that take metadata and migrations. Configured via
+HASURA_GRAPHQL_MAX_REQUEST_BODY_LENGTH.
 """
 
+import http.client
 import json
+from urllib.parse import urlparse
+
 import pytest
 import requests
 
@@ -23,16 +27,49 @@ def graphql_raw(hge_ctx, body_str):
     )
 
 
-def metadata_raw(hge_ctx, body_str):
-    """Send raw body bytes to the metadata endpoint."""
+def graphql_chunked(hge_ctx, body_str, chunk_size=100):
+    """Send the body with chunked encoding, without a Content-Length."""
+    body = body_str.encode("utf-8")
     headers = {
         "X-Hasura-Admin-Secret": hge_ctx.hge_key,
         "Content-Type": "application/json",
     }
     return requests.post(
-        f"{hge_ctx.hge_url}/v1/metadata",
-        data=body_str.encode("utf-8"),
+        f"{hge_ctx.hge_url}/v1/graphql",
+        # `requests` uses chunked encoding for generators
+        data=(body[i:i + chunk_size] for i in range(0, len(body), chunk_size)),
         headers=headers,
+    )
+
+
+# Endpoints that take metadata and migrations, with a request that has no effect
+ADMIN_REQUESTS = [
+    ("/v1/metadata", "get_inconsistent_metadata"),
+    ("/v1/query", "get_inconsistent_metadata"),
+    ("/v2/query", "bulk"),
+]
+
+
+def admin_request(request_type, size):
+    """The JSON of a request to one of the endpoints above, of the given length."""
+    body = json.dumps({"type": request_type, "args": [] if request_type == "bulk" else {}})
+    return (body + " " * (size - len(body))).encode("utf-8")
+
+
+def chunked(body, chunk_size=100):
+    """`requests` uses chunked encoding for generators."""
+    return (body[i:i + chunk_size] for i in range(0, len(body), chunk_size))
+
+
+def post(hge_ctx, path, body, headers={}):
+    return requests.post(
+        hge_ctx.hge_url + path,
+        data=body,
+        headers={
+            "X-Hasura-Admin-Secret": hge_ctx.hge_key,
+            "Content-Type": "application/json",
+            **headers,
+        },
     )
 
 
@@ -66,24 +103,48 @@ class TestRequestBodyLimitCustom:
         resp = graphql_raw(hge_ctx, big_body)
         assert resp.status_code == 400, f"Expected 400, got {resp.status_code}: {resp.text}"
 
-    def test_metadata_endpoint_exempt(self, hge_ctx):
-        # The /v1/metadata endpoint should NOT enforce the body size limit.
-        # The body-size middleware returns HTTP 400 with an empty body when
-        # the limit is exceeded. We verify that /v1/metadata processes the
-        # request (non-empty response) even when the body exceeds the limit.
-        body = json.dumps({
-            "type": "export_metadata",
-            "version": 2,
-            "args": {},
-        })
-        # requests will set Content-Length from the data parameter
-        padded = body + " " * 2000
-        assert len(padded.encode("utf-8")) > 1024
-        resp = metadata_raw(hge_ctx, padded)
-        # The size-limit middleware returns an empty-body 400. If we get
-        # any response with content, the request was not size-limited.
-        assert len(resp.content) > 0, \
-            "Got empty response — body size limit may be applied to /v1/metadata"
+    def test_chunked_request_within_limit_succeeds(self, hge_ctx):
+        query = json.dumps({"query": "{ fork_items { id } }"})
+        body = query + " " * (1024 - len(query))
+        resp = graphql_chunked(hge_ctx, body)
+        assert resp.status_code == 200, resp.text
+        assert "data" in resp.json(), resp.text
+
+    def test_chunked_request_exceeding_limit_rejected(self, hge_ctx):
+        query = json.dumps({"query": "{ fork_items { id } }"})
+        body = query + " " * (1025 - len(query))
+        resp = graphql_chunked(hge_ctx, body)
+        assert resp.status_code == 400, f"Expected 400, got {resp.status_code}: {resp.text}"
+
+    @pytest.mark.parametrize("encode", [bytes, chunked])
+    @pytest.mark.parametrize("path, request_type", ADMIN_REQUESTS)
+    def test_admin_endpoints_exempt_for_admins(self, hge_ctx, path, request_type, encode):
+        resp = post(hge_ctx, path, encode(admin_request(request_type, 100 * 1024)))
+        assert resp.status_code == 200, resp.text
+
+    @pytest.mark.parametrize("encode", [bytes, chunked])
+    @pytest.mark.parametrize("path, request_type", ADMIN_REQUESTS)
+    def test_admin_endpoints_limited_for_other_roles(self, hge_ctx, path, request_type, encode):
+        body = encode(admin_request(request_type, 1025))
+        resp = post(hge_ctx, path, body, headers={"X-Hasura-Role": "user"})
+        assert (resp.status_code, resp.content) == (400, b"")
+
+    @pytest.mark.parametrize("path, request_type", ADMIN_REQUESTS)
+    def test_admin_endpoints_authenticate_before_reading_the_body(self, hge_ctx, path, request_type):
+        """The server answers without waiting for a body that never arrives."""
+        url = urlparse(hge_ctx.hge_url)
+        connection = http.client.HTTPConnection(url.hostname, url.port, timeout=10)
+        connection.putrequest("POST", path)
+        connection.putheader("Content-Length", "100")
+        connection.putheader("X-Hasura-Admin-Secret", "wrong")
+        connection.endheaders()
+        assert connection.getresponse().status == 401
+        connection.close()
+
+    @pytest.mark.parametrize("path", ["/v1/relay", "/api/rest/unknown", "/unknown"])
+    def test_other_endpoints_enforced(self, hge_ctx, path):
+        resp = post(hge_ctx, path, b" " * 1025)
+        assert (resp.status_code, resp.content) == (400, b"")
 
     def test_v1_graphql_enforced(self, hge_ctx):
         # Explicitly verify the /v1/graphql endpoint enforces the limit

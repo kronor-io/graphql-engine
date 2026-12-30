@@ -350,7 +350,11 @@ mkSpockAction appStateRef qErrEncoder qErrModifier apiHandler = do
       pathInfo = Wai.rawPathInfo loggedReq
 
   -- Bytes are actually read from the socket here. Time this.
-  (ioWaitTime, reqBody) <- withElapsedTime $ liftIO $ Wai.strictRequestBody req
+  let readBody = withElapsedTime . liftIO . Wai.strictRequestBody
+  (ioWaitTime, reqBody) <- case apiHandler of
+    -- read after authenticating, see Note [Limiting the size of request bodies]
+    AHPost _ -> pure (0, "")
+    _ -> readBody req
 
   (requestId, headers) <- getRequestId origHeaders
   tracingCtx <- liftIO do
@@ -385,19 +389,24 @@ mkSpockAction appStateRef qErrEncoder qErrModifier apiHandler = do
         m1 a1
       runTrace = Tracing.newTraceWith tracingCtx appEnvTraceSamplingPolicy (fromString (B8.unpack pathInfo))
 
-  let getInfo parsedRequest = do
+  let authenticate parsedRequest = do
         authenticationResp <- lift (resolveUserInfo (_lsLogger appEnvLoggers) appEnvManager headers acAuthMode parsedRequest)
         authInfo <- authenticationResp `onLeft` logErrorAndResp Nothing requestId loggedReq (reqBody, Nothing) HideInternalErrors Nothing origHeaders (ExtraUserInfo Nothing)
         let (userInfo, _, authHeaders, extraUserInfo) = authInfo
+        pure (userInfo, authHeaders, extraUserInfo)
+
+      getHandlerCtx userInfo = do
         appContext <- liftIO $ getAppContext appStateRef
         schemaCache <- liftIO $ getRebuildableSchemaCacheWithVersion appStateRef
         pure
-          ( userInfo,
-            authHeaders,
-            HandlerCtx appContext schemaCache userInfo headers requestId ipAddress appEnvLicenseKeyCache,
-            shouldIncludeInternal (_uiRole userInfo) acResponseInternalErrorsConfig,
-            extraUserInfo
+          ( HandlerCtx appContext schemaCache userInfo headers requestId ipAddress appEnvLicenseKeyCache,
+            shouldIncludeInternal (_uiRole userInfo) acResponseInternalErrorsConfig
           )
+
+      getInfo parsedRequest = do
+        (userInfo, authHeaders, extraUserInfo) <- authenticate parsedRequest
+        (handlerState, includeInternal) <- getHandlerCtx userInfo
+        pure (userInfo, authHeaders, handlerState, includeInternal, extraUserInfo)
 
   hoist runTrace do
     lift do
@@ -409,19 +418,25 @@ mkSpockAction appStateRef qErrEncoder qErrModifier apiHandler = do
         , ("span.kind", "server")
         ]
 
-    (serviceTime, (result, userInfo, authHeaders, includeInternal, queryJSON, extraUserInfo)) <- withElapsedTime $ case apiHandler of
+    (elapsedTime, (totalIOWaitTime, fullReqBody, result, userInfo, authHeaders, includeInternal, queryJSON, extraUserInfo)) <- withElapsedTime $ case apiHandler of
       -- in the case of a simple get/post we don't have to send the webhook anything
       AHGet handler -> do
         (userInfo, authHeaders, handlerState, includeInternal, extraUserInfo) <- getInfo Nothing
         res <- lift $ runHandler (_lsLogger appEnvLoggers) handlerState handler
-        pure (res, userInfo, authHeaders, includeInternal, Nothing, extraUserInfo)
+        pure (ioWaitTime, reqBody, res, userInfo, authHeaders, includeInternal, Nothing, extraUserInfo)
       AHPost handler -> do
-        (userInfo, authHeaders, handlerState, includeInternal, extraUserInfo) <- getInfo Nothing
+        (userInfo, authHeaders, extraUserInfo) <- authenticate Nothing
+        (postIOWaitTime, postBody) <-
+          hoist (Tracing.newSpan "Read request body" Tracing.SKInternal)
+            $ readBody
+            $ if _uiRole userInfo == adminRoleName then Wai.withUnlimitedBody req else req
+        -- only now, as the schema may have changed while the body was read
+        (handlerState, includeInternal) <- getHandlerCtx userInfo
         (queryJSON, parsedReq) <-
-          runExcept (parseBody reqBody)
-            `onLeft` logErrorAndResp (Just userInfo) requestId loggedReq (reqBody, Nothing) includeInternal Nothing origHeaders extraUserInfo
+          runExcept (parseBody postBody)
+            `onLeft` logErrorAndResp (Just userInfo) requestId loggedReq (postBody, Nothing) includeInternal Nothing origHeaders extraUserInfo
         res <- lift $ runHandler (_lsLogger appEnvLoggers) handlerState $ handler parsedReq
-        pure (res, userInfo, authHeaders, includeInternal, Just queryJSON, extraUserInfo)
+        pure (postIOWaitTime, postBody, res, userInfo, authHeaders, includeInternal, Just queryJSON, extraUserInfo)
       -- in this case we parse the request _first_ and then send the request to the webhook for auth
       AHGraphQLRequest handler -> do
         (queryJSON, parsedReq) <-
@@ -433,7 +448,7 @@ mkSpockAction appStateRef qErrEncoder qErrModifier apiHandler = do
         (userInfo, authHeaders, handlerState, includeInternal, extraUserInfo) <- getInfo (Just parsedReq)
 
         res <- lift $ runHandler (_lsLogger appEnvLoggers) handlerState $ handler parsedReq
-        pure (res, userInfo, authHeaders, includeInternal, Just queryJSON, extraUserInfo)
+        pure (ioWaitTime, reqBody, res, userInfo, authHeaders, includeInternal, Just queryJSON, extraUserInfo)
       AHPersistedGraphQLRequest handler -> do
         (queryJSON, parsedReq) <-
           runExcept (parseBody reqBody) `onLeft` \e -> do
@@ -451,9 +466,11 @@ mkSpockAction appStateRef qErrEncoder qErrModifier apiHandler = do
         (userInfo, authHeaders, handlerState, includeInternal, extraUserInfo) <- getInfo newReq
 
         res <- lift $ runHandler (_lsLogger appEnvLoggers) handlerState $ handler parsedReq
-        pure (res, userInfo, authHeaders, includeInternal, Just queryJSON, extraUserInfo)
+        pure (ioWaitTime, reqBody, res, userInfo, authHeaders, includeInternal, Just queryJSON, extraUserInfo)
 
-    let queryTime = Just (ioWaitTime, serviceTime)
+    -- the time spent reading the body isn't part of the service time
+    let serviceTime = elapsedTime - (totalIOWaitTime - ioWaitTime)
+        queryTime = Just (totalIOWaitTime, serviceTime)
 
     -- https://opentelemetry.io/docs/reference/specification/trace/semantic_conventions/span-general/#general-identity-attributes
     lift
@@ -468,10 +485,10 @@ mkSpockAction appStateRef qErrEncoder qErrModifier apiHandler = do
     -- log and return result
     case modResult of
       Left err ->
-        logErrorAndResp (Just userInfo) requestId loggedReq (reqBody, queryJSON) includeInternal queryTime headers extraUserInfo err
+        logErrorAndResp (Just userInfo) requestId loggedReq (fullReqBody, queryJSON) includeInternal queryTime headers extraUserInfo err
       Right (httpLogGraphQLInfo, res) -> do
         let httpLogMetadata = buildHttpLogMetadata @m httpLogGraphQLInfo extraUserInfo
-        logSuccessAndResp (Just userInfo) requestId loggedReq (reqBody, queryJSON) res queryTime origHeaders authHeaders httpLogMetadata
+        logSuccessAndResp (Just userInfo) requestId loggedReq (fullReqBody, queryJSON) res queryTime origHeaders authHeaders httpLogMetadata
   where
     logErrorAndResp ::
       forall any ctx.
@@ -887,7 +904,7 @@ mkWaiApp setupHook appStateRef consoleType ekgStore wsServerEnv = do
   appEnv@AppEnv {..} <- askAppEnv
   spockApp <- liftWithStateless $ \lowerIO ->
     Spock.spockAsApp
-      $ Spock.spockConfigT (mkSpockConfig lowerIO (_lsLogger appEnvLoggers)) lowerIO
+      $ Spock.spockConfigT (mkSpockConfig lowerIO (_lsLogger appEnvLoggers) appEnvMaxRequestBodyLength) lowerIO
       $ httpApp setupHook appStateRef appEnv consoleType ekgStore
       $ WS.mkCloseWebsocketsOnMetadataChangeAction (WS._wseServer wsServerEnv)
 
@@ -905,12 +922,46 @@ mkSpockConfig ::
   (MonadIO m, Tracing.MonadTraceContext m) =>
   (m () -> IO ()) ->
   L.Logger L.Hasura ->
+  -- | Maximum length of a request's body, in bytes
+  Int ->
   Spock.SpockConfig
-mkSpockConfig lowerIO logger =
+mkSpockConfig lowerIO logger maxRequestBodyLength =
   Spock.defaultSpockConfig
-    { Spock.sc_errorHandler = spockInternalErrorHandler,
+    { Spock.sc_maxRequestSize = Just $ fromIntegral maxRequestBodyLength,
+      Spock.sc_errorHandler = \status ->
+        if status == HTTP.status413
+          then requestBodyTooLargeHandler logger maxRequestBodyLength
+          else spockInternalErrorHandler status,
       Spock.sc_logError = lowerIO . spockInternalErrorLogger logger
     }
+
+{- Note [Limiting the size of request bodies]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Bodies are read into memory in full, mostly before we know who sent them. Spock
+makes reading more than HASURA_GRAPHQL_MAX_REQUEST_BODY_LENGTH from a request
+fail, wherever it's read, and calls our error handler.
+
+Metadata and migrations can be large, so admins are exempt on the endpoints that
+take them ('AHPost'). There we authenticate before reading the body, which isn't
+needed for that, and then read it from the request as it was before Spock
+limited it: see 'Wai.withUnlimitedBody'. GraphQL requests have to be read first,
+as they are sent to the authentication webhook.
+-}
+
+-- | Respond to a request with a body over the limit
+requestBodyTooLargeHandler :: L.Logger L.Hasura -> Int -> Spock.ActionCtxT ctx IO ()
+requestBodyTooLargeHandler logger limit = do
+  req <- Spock.request
+  L.unLogger logger
+    $ L.UnstructuredLog L.LevelWarn
+    $ fromString
+    $ "Rejected a request from "
+    <> T.unpack (Wai.showIPAddress $ Wai.getSourceFromFallback req)
+    <> ": its body exceeds the limit of "
+    <> show limit
+    <> " bytes"
+  Spock.setStatus HTTP.status400
+  Spock.lazyBytes ""
 
 -- | Handler for internal errors arising from spock
 spockInternalErrorHandler :: HTTP.Status -> Spock.ActionCtxT ctx IO ()
@@ -967,6 +1018,9 @@ httpApp setupHook appStateRef AppEnv {..} consoleType ekgStore closeWebsocketsOn
 
   -- bypass warp's use of 'auto-update'. See #10662
   Spock.middleware dateHeaderMiddleware
+
+  -- See Note [Limiting the size of request bodies]
+  Spock.middleware Wai.keepUnlimitedBody
 
   -- API Console and Root Dir
   serveApiConsole
