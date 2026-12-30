@@ -507,19 +507,24 @@ and its value must not be `null`.
    `isOneOf` field, a second introspection query (`__schema { types { name isOneOf } }`)
    fetches which input objects are OneOf. The flags are added to the stored remote
    introspection result. Remotes without `__Type.isOneOf` only get the standard
-   introspection query, as before.
+   introspection query, as before. If the second query fails, the types are treated
+   as ordinary input objects.
 2. OneOf input objects are introspected with `__Type.isOneOf: true` (`false` for other
    input objects, `null` for other kinds). `@oneOf` is listed in `__schema.directives`.
 3. Hasura validates OneOf values before calling the remote: exactly one field, not
    `null`, and variables used as that field must be non-nullable. This applies to
    literals and to variable values.
 4. Remote schema permissions: a role's input object keeps `@oneOf` even when the
-   role's SDL doesn't repeat it.
+   role's SDL doesn't repeat it. If some of its fields are preset, and so not exposed,
+   the type is introspected as an ordinary input object, and Hasura checks that the
+   resulting object, presets included, has exactly one field.
+5. Remote relationships: if the relationship provides the field of a OneOf input
+   object, no other field can be chosen in the query.
 
 ### Code
 
 - Remote introspection: `server/src-lib/Hasura/GraphQL/RemoteServer.hs`
-  (`fetchRemoteSchema`, `supportsIsOneOf`, `addOneOfFlags`), query in
+  (`fetchRemoteSchema`, `supportsIsOneOf`, `markOneOfTypes`), query in
   `server/src-rsr/introspection-one-of.json`
 - Input parser: `server/lib/schema-parsers/src/Hasura/GraphQL/Parser/Internal/Input.hs`
   (`oneOfObject`), used by `remoteInputObjectParser` in
@@ -527,4 +532,6 @@ and its value must not be `null`.
 - Introspection: `server/src-lib/Hasura/GraphQL/Schema/Introspect.hs`
 - Role schemas: `validateInputObjectTypeDefinition` in
   `server/src-lib/Hasura/RemoteSchema/SchemaCache/Permission.hs`
+- Remote relationships: `stripObject` in
+  `server/src-lib/Hasura/RemoteSchema/SchemaCache/RemoteRelationship.hs`
 - Tests: `server/tests-py/test_fork_one_of.py`

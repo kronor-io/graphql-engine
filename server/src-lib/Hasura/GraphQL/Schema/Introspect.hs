@@ -421,7 +421,7 @@ typeField =
           _ -> encJNull
       isOneOf :: FieldParser n (SomeType -> EncJSON)
       isOneOf =
-        P.selection_ GName._isOneOf Nothing P.boolean
+        P.selection_ GName._isOneOf Nothing (P.nullable P.boolean)
           $> \case
             SomeType (P.TNamed P.Nullable (P.Definition _ _ _ directives (P.TIInputObject _))) ->
               encJFromJValue (P.isOneOfDefinition directives)

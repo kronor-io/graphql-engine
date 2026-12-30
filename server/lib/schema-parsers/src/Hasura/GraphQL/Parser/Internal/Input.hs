@@ -525,15 +525,20 @@ objectImpl isOneOf name description (InputFieldsParser fieldDefinitions fieldsPa
         withKey (J.Key (K.fromText (unName fieldName))) case value of
           GraphQLValue VNull -> nullMember fieldName
           JSONValue J.Null -> nullMember fieldName
-          GraphQLValue (VVariable Variable {vInfo, vType})
+          GraphQLValue (VVariable Variable {vInfo, vType, vValue})
             | isNullable vType ->
                 parseError $
                   "variable "
                     <> toErrorValue (getName vInfo)
                     <> " must be non-nullable to be used for the OneOf input object field "
                     <> toErrorValue fieldName
+            | isNullValue vValue -> nullMember fieldName
           _ -> pure ()
       _ -> parseError $ "exactly one field must be specified for the OneOf input object " <> toErrorValue name
+    isNullValue = \case
+      Just (GraphQLValue VNull) -> True
+      Just (JSONValue J.Null) -> True
+      _ -> False
     nullMember fieldName = parseError $ "the value of the OneOf input object field " <> toErrorValue fieldName <> " must not be null"
 
 -- | An input object whose fields are parsed by a function of the whole
