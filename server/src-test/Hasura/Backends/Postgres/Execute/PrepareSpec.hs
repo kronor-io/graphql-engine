@@ -40,7 +40,8 @@ spec = do
   let role = mkRoleNameSafe $ mkNonEmptyTextUnsafe "admin"
       userInfo =
         UserInfo
-          { _uiRole = role,
+          { _uiFallbackRole = Nothing,
+            _uiRole = role,
             _uiBackendOnlyFieldAccess = BOFAAllowed,
             _uiSession =
               sessionVariablesFromMap

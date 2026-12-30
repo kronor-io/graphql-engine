@@ -341,10 +341,11 @@ mkSpockAction ::
 mkSpockAction appStateRef qErrEncoder qErrModifier apiHandler = do
   AppEnv {..} <- lift askAppEnv
   AppContext {..} <- liftIO $ getAppContext appStateRef
+  SchemaCache {scEndpoints} <- liftIO $ getSchemaCache appStateRef
   req <- Spock.request
-  endpoints <- liftIO $ scEndpoints <$> getSchemaCache appStateRef
   -- What http-log and the trace span record of the request's URL.
-  let loggedReq = maskRequestUrl (_lsLogMaskedVariables appEnvLoggingSettings) endpoints req
+  let maskedKeys = _lsLogMaskedVariables appEnvLoggingSettings
+      loggedReq = maskRequestUrl maskedKeys scEndpoints req
   let origHeaders = Wai.requestHeaders req
       ipAddress = Wai.getSourceFromFallback req
       pathInfo = Wai.rawPathInfo loggedReq
@@ -389,9 +390,10 @@ mkSpockAction appStateRef qErrEncoder qErrModifier apiHandler = do
         m1 a1
       runTrace = Tracing.newTraceWith tracingCtx appEnvTraceSamplingPolicy (fromString (B8.unpack pathInfo))
 
-  let authenticate parsedRequest = do
+  let authenticate parsedRequest queryJSON = do
+        let loggedJSON = if S.null maskedKeys then Nothing else queryJSON
         authenticationResp <- lift (resolveUserInfo (_lsLogger appEnvLoggers) appEnvManager headers acAuthMode parsedRequest)
-        authInfo <- authenticationResp `onLeft` logErrorAndResp Nothing requestId loggedReq (reqBody, Nothing) HideInternalErrors Nothing origHeaders (ExtraUserInfo Nothing)
+        authInfo <- authenticationResp `onLeft` logErrorAndResp id Nothing requestId loggedReq (reqBody, loggedJSON) HideInternalErrors Nothing origHeaders (ExtraUserInfo Nothing)
         let (userInfo, _, authHeaders, extraUserInfo) = authInfo
         pure (userInfo, authHeaders, extraUserInfo)
 
@@ -403,8 +405,8 @@ mkSpockAction appStateRef qErrEncoder qErrModifier apiHandler = do
             shouldIncludeInternal (_uiRole userInfo) acResponseInternalErrorsConfig
           )
 
-      getInfo parsedRequest = do
-        (userInfo, authHeaders, extraUserInfo) <- authenticate parsedRequest
+      getInfo parsedRequest queryJSON = do
+        (userInfo, authHeaders, extraUserInfo) <- authenticate parsedRequest queryJSON
         (handlerState, includeInternal) <- getHandlerCtx userInfo
         pure (userInfo, authHeaders, handlerState, includeInternal, extraUserInfo)
 
@@ -421,11 +423,11 @@ mkSpockAction appStateRef qErrEncoder qErrModifier apiHandler = do
     (elapsedTime, (totalIOWaitTime, fullReqBody, result, userInfo, authHeaders, includeInternal, queryJSON, extraUserInfo)) <- withElapsedTime $ case apiHandler of
       -- in the case of a simple get/post we don't have to send the webhook anything
       AHGet handler -> do
-        (userInfo, authHeaders, handlerState, includeInternal, extraUserInfo) <- getInfo Nothing
+        (userInfo, authHeaders, handlerState, includeInternal, extraUserInfo) <- getInfo Nothing Nothing
         res <- lift $ runHandler (_lsLogger appEnvLoggers) handlerState handler
         pure (ioWaitTime, reqBody, res, userInfo, authHeaders, includeInternal, Nothing, extraUserInfo)
       AHPost handler -> do
-        (userInfo, authHeaders, extraUserInfo) <- authenticate Nothing
+        (userInfo, authHeaders, extraUserInfo) <- authenticate Nothing Nothing
         (postIOWaitTime, postBody) <-
           hoist (Tracing.newSpan "Read request body" Tracing.SKInternal)
             $ readBody
@@ -434,7 +436,7 @@ mkSpockAction appStateRef qErrEncoder qErrModifier apiHandler = do
         (handlerState, includeInternal) <- getHandlerCtx userInfo
         (queryJSON, parsedReq) <-
           runExcept (parseBody postBody)
-            `onLeft` logErrorAndResp (Just userInfo) requestId loggedReq (postBody, Nothing) includeInternal Nothing origHeaders extraUserInfo
+            `onLeft` logErrorAndResp id (Just userInfo) requestId loggedReq (postBody, Nothing) includeInternal Nothing origHeaders extraUserInfo
         res <- lift $ runHandler (_lsLogger appEnvLoggers) handlerState $ handler parsedReq
         pure (postIOWaitTime, postBody, res, userInfo, authHeaders, includeInternal, Just queryJSON, extraUserInfo)
       -- in this case we parse the request _first_ and then send the request to the webhook for auth
@@ -443,9 +445,9 @@ mkSpockAction appStateRef qErrEncoder qErrModifier apiHandler = do
           runExcept (parseBody reqBody) `onLeft` \e -> do
             -- if the request fails to parse, call the webhook without a request body
             -- TODO should we signal this to the webhook somehow?
-            (userInfo, _, _, _, extraUserInfo) <- getInfo Nothing
-            logErrorAndResp (Just userInfo) requestId loggedReq (reqBody, Nothing) HideInternalErrors Nothing origHeaders extraUserInfo e
-        (userInfo, authHeaders, handlerState, includeInternal, extraUserInfo) <- getInfo (Just parsedReq)
+            (userInfo, _, _, _, extraUserInfo) <- getInfo Nothing Nothing
+            logErrorAndResp id (Just userInfo) requestId loggedReq (reqBody, Nothing) HideInternalErrors Nothing origHeaders extraUserInfo e
+        (userInfo, authHeaders, handlerState, includeInternal, extraUserInfo) <- getInfo (Just parsedReq) (Just queryJSON)
 
         res <- lift $ runHandler (_lsLogger appEnvLoggers) handlerState $ handler parsedReq
         pure (ioWaitTime, reqBody, res, userInfo, authHeaders, includeInternal, Just queryJSON, extraUserInfo)
@@ -454,8 +456,8 @@ mkSpockAction appStateRef qErrEncoder qErrModifier apiHandler = do
           runExcept (parseBody reqBody) `onLeft` \e -> do
             -- if the request fails to parse, call the webhook without a request body
             -- TODO should we signal this to the webhook somehow?
-            (userInfo, _, _, _, extraUserInfo) <- getInfo Nothing
-            logErrorAndResp (Just userInfo) requestId loggedReq (reqBody, Nothing) HideInternalErrors Nothing origHeaders extraUserInfo e
+            (userInfo, _, _, _, extraUserInfo) <- getInfo Nothing Nothing
+            logErrorAndResp graphqlRequestDecodeErrorResponse (Just userInfo) requestId loggedReq (reqBody, Nothing) HideInternalErrors Nothing origHeaders extraUserInfo e
         let newReq = case parsedReq of
               EqrGQLReq reqText -> Just reqText
               -- Note: We send only `ReqsText` to the webhook in case of `ExtPersistedQueryRequest` (persisted queries),
@@ -463,7 +465,7 @@ mkSpockAction appStateRef qErrEncoder qErrModifier apiHandler = do
               EqrAPQReq persistedQueryReq -> do
                 q <- _extQuery persistedQueryReq
                 Just $ GH.GQLSingleRequest $ GH.GQLReq (_extOperationName persistedQueryReq) q (_extVariables persistedQueryReq)
-        (userInfo, authHeaders, handlerState, includeInternal, extraUserInfo) <- getInfo newReq
+        (userInfo, authHeaders, handlerState, includeInternal, extraUserInfo) <- getInfo newReq (Just queryJSON)
 
         res <- lift $ runHandler (_lsLogger appEnvLoggers) handlerState $ handler parsedReq
         pure (ioWaitTime, reqBody, res, userInfo, authHeaders, includeInternal, Just queryJSON, extraUserInfo)
@@ -485,13 +487,18 @@ mkSpockAction appStateRef qErrEncoder qErrModifier apiHandler = do
     -- log and return result
     case modResult of
       Left err ->
-        logErrorAndResp (Just userInfo) requestId loggedReq (fullReqBody, queryJSON) includeInternal queryTime headers extraUserInfo err
+        logErrorAndResp id (Just userInfo) requestId loggedReq (fullReqBody, queryJSON) includeInternal queryTime headers extraUserInfo err
       Right (httpLogGraphQLInfo, res) -> do
         let httpLogMetadata = buildHttpLogMetadata @m httpLogGraphQLInfo extraUserInfo
         logSuccessAndResp (Just userInfo) requestId loggedReq (fullReqBody, queryJSON) res queryTime origHeaders authHeaders httpLogMetadata
   where
+    -- Keep decoder-specific wording in the existing diagnostics, not in the client response.
+    graphqlRequestDecodeErrorResponse :: QErr -> QErr
+    graphqlRequestDecodeErrorResponse err = err {qeError = "Could not parse the GraphQL request."}
+
     logErrorAndResp ::
       forall any ctx.
+      (QErr -> QErr) ->
       Maybe UserInfo ->
       RequestId ->
       Wai.Request ->
@@ -502,11 +509,11 @@ mkSpockAction appStateRef qErrEncoder qErrModifier apiHandler = do
       ExtraUserInfo ->
       QErr ->
       Spock.ActionCtxT ctx m any
-    logErrorAndResp userInfo reqId waiReq req includeInternal qTime headers extraUserInfo qErrUnmodified = do
+    logErrorAndResp modifyResponseError userInfo reqId waiReq req includeInternal qTime headers extraUserInfo qErrUnmodified = do
       let qErr = qErrModifier qErrUnmodified
       AppEnv {..} <- lift askAppEnv
       let httpLogMetadata = buildHttpLogMetadata @m emptyHttpLogGraphQLInfo extraUserInfo
-          jsonResponse = J.encodingToLazyByteString $ qErrEncoder includeInternal qErr
+          jsonResponse = J.encodingToLazyByteString $ qErrEncoder includeInternal (modifyResponseError qErr)
           reqIdHeader = (requestIdHeader, txtToBs $ unRequestId reqId)
           contentLength = ("Content-Length", B8.toStrict $ BB.toLazyByteString $ BB.int64Dec $ BL.length jsonResponse)
           allHeaders = [reqIdHeader, contentLength, jsonHeader]
@@ -1303,7 +1310,7 @@ httpApp setupHook appStateRef AppEnv {..} consoleType ekgStore closeWebsocketsOn
           AppContext {..} <- liftIO $ getAppContext appStateRef
           req <- Spock.request
           let headers = Wai.requestHeaders req
-          consoleHtml <- lift $ renderConsole path acAuthMode acEnableTelemetry appEnvConsoleAssetsDir appEnvConsoleSentryDsn appEnvDisableAdminSecret consoleType
+          consoleHtml <- lift $ renderConsole path acAuthMode acEnableTelemetry appEnvConsoleAssetsDir appEnvConsoleSentryDsn acDisableAdminSecret consoleType
           either (raiseGenericApiError logger appEnvLoggingSettings headers . internalError . T.pack) Spock.html consoleHtml
 
     serveApiConsoleAssets = do

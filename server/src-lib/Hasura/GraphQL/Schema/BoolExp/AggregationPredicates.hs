@@ -28,6 +28,7 @@ import Hasura.GraphQL.Schema.Parser
     Parser,
   )
 import Hasura.GraphQL.Schema.Table
+import Hasura.GraphQL.Schema.Typename (MkTypename (..))
 import Hasura.Name qualified as Name
 import Hasura.Prelude
 import Hasura.RQL.IR.BoolExp.AggregationPredicates
@@ -55,14 +56,14 @@ import Language.GraphQL.Draft.Syntax qualified as G
 -- object, which is memoized: it only depends on the target table, so all the
 -- relationships to a table share it.
 defaultAggregationPredicateFields ::
-  forall b r m n.
-  ( MonadBuildSchema b r m n,
+  forall b r m.
+  ( MonadBuildSchema b r m,
     AggregationPredicatesSchema b,
     B.AggregationPredicates b ~ AggregationPredicatesImplementation b
   ) =>
   [FunctionSignature b] ->
   TableInfo b ->
-  SchemaT r m [AggregationPredicateField b n]
+  SchemaT r m [AggregationPredicateField b]
 defaultAggregationPredicateFields aggFns ti = fmap (fromMaybe []) $ runMaybeT do
   sourceInfo :: SourceInfo b <- asks getter
   let customization = _siCustomization sourceInfo
@@ -115,17 +116,25 @@ defaultAggregationPredicateFields aggFns ti = fmap (fromMaybe []) $ runMaybeT do
 -- Memoized as a 'Maybe', so it is lazy if it is knot-tied: callers must not
 -- force it while building the schema.
 tableAggregationPredicates ::
-  forall b r m n.
-  ( MonadBuildSchema b r m n,
+  forall b r m.
+  ( MonadBuildSchema b r m,
     AggregationPredicatesSchema b
   ) =>
   NonEmpty (FunctionSignature b) ->
   TableInfo b ->
-  SchemaT r m (Maybe (Parser 'Input n (AggregationPredicate b (UnpreparedValue b))))
+  SchemaT r m (Maybe (Parser 'Input (AggregationPredicate b (UnpreparedValue b))))
 tableAggregationPredicates aggregationFunctions relTable = do
   sourceInfo :: SourceInfo b <- asks getter
   let customization = _siCustomization sourceInfo
       tCase = _rscNamingConvention customization
+  -- Before the September 2023 naming convention changes the source's type name
+  -- customization was not applied to the aggregation predicate types, which
+  -- let two sources with distinct prefixes clash on the same bare type name.
+  -- Prefixing them is a change to the names of existing types, so it is opt-in.
+  namingConventionSep2023 <- retrieve Options.soNamingConventionSep2023
+  let mkTypename = case namingConventionSep2023 of
+        Options.EnableNamingConventionSep2023 -> runMkTypename $ _rscTypeNames customization
+        Options.DisableNamingConventionSep2023 -> id
   Memoize.memoizeOn 'tableAggregationPredicates (_siName sourceInfo, tableInfoName relTable) $ runMaybeT do
     typeGqlName <- mkTableAggregateBoolExpTypeName <$> getTableIdentifierName relTable
     -- We only make a field for aggregations over a relation if at least
@@ -134,7 +143,7 @@ tableAggregationPredicates aggregationFunctions relTable = do
       (collectOptionalFieldsNE . succeedingBranchesNE)
         ( aggregationFunctions <&> \FunctionSignature {..} -> do
             let relFunGqlName = mkRelationFunctionIdentifier typeGqlName fnGQLName
-            aggPredicateField fnGQLName typeGqlName tCase <$> unfuse do
+            aggPredicateField fnGQLName typeGqlName tCase mkTypename <$> unfuse do
               aggPredArguments <-
                 -- We only include an aggregation predicate if we are able to
                 -- access columns all its arguments. This might fail due to
@@ -156,7 +165,7 @@ tableAggregationPredicates aggregationFunctions relTable = do
                     AggregationPredicateArguments
                       <$> fuse
                         ( P.field Name._arguments Nothing
-                            . P.object (applyFieldNameCaseIdentifier tCase (mkRelationFunctionArgumentsFieldName typeGqlName fnGQLName)) Nothing
+                            . P.object (mkTypename $ applyFieldNameCaseIdentifier tCase (mkRelationFunctionArgumentsFieldName typeGqlName fnGQLName)) Nothing
                             <$> collectFieldsNE
                               ( args `for` \ArgumentSignature {..} ->
                                   P.field argName Nothing <$> fails (tableSelectColumnsPredEnum (== (ColumnScalar argType)) relFunGqlName relTable)
@@ -170,7 +179,7 @@ tableAggregationPredicates aggregationFunctions relTable = do
               pure $ AggregationPredicate {..}
         )
     pure
-      $ P.object (applyTypeNameCaseIdentifier tCase typeGqlName) Nothing
+      $ P.object (mkTypename $ applyTypeNameCaseIdentifier tCase typeGqlName) Nothing
       $ predicates
       `P.bindFields` \case
         [predicate] -> pure predicate
@@ -181,17 +190,18 @@ tableAggregationPredicates aggregationFunctions relTable = do
       G.Name ->
       C.GQLNameIdentifier ->
       NamingCase ->
-      InputFieldsParser n (AggregationPredicate b (UnpreparedValue b)) ->
-      InputFieldsParser n (Maybe (AggregationPredicate b (UnpreparedValue b)))
-    aggPredicateField fnGQLName typeGqlName tCase =
-      P.fieldOptional fnGQLName Nothing . P.object (applyFieldNameCaseIdentifier tCase (typeGqlName <> C.fromCustomName fnGQLName)) Nothing
+      (G.Name -> G.Name) ->
+      InputFieldsParser (AggregationPredicate b (UnpreparedValue b)) ->
+      InputFieldsParser (Maybe (AggregationPredicate b (UnpreparedValue b)))
+    aggPredicateField fnGQLName typeGqlName tCase mkTypename =
+      P.fieldOptional fnGQLName Nothing . P.object (mkTypename $ applyFieldNameCaseIdentifier tCase (typeGqlName <> C.fromCustomName fnGQLName)) Nothing
 
     -- Collect all non-failing branches of optional field parsers.
     -- Fails only when all branches fail.
     -- buildAnyOptionalFields ::
     --   Applicative f =>
-    --   NonEmpty (MaybeT f (InputFieldsParser n (Maybe c))) ->
-    --   MaybeT f (InputFieldsParser n [c])
+    --   NonEmpty (MaybeT f (InputFieldsParser (Maybe c))) ->
+    --   MaybeT f (InputFieldsParser [c])
     -- buildAnyOptionalFields = fmap collectOptionalFields . succeedingBranchesNE
     --   where
 
@@ -203,17 +213,17 @@ tableAggregationPredicates aggregationFunctions relTable = do
     -- parser parsing a non-empty list of the specified values.
     collectFieldsNE ::
       (Functor f) =>
-      MaybeT f (NonEmpty (InputFieldsParser n c)) ->
-      MaybeT f (InputFieldsParser n (NonEmpty c))
+      MaybeT f (NonEmpty (InputFieldsParser c)) ->
+      MaybeT f (InputFieldsParser (NonEmpty c))
     collectFieldsNE = fmap sequenceA
 
     -- Collect a non-empty list of optional input field parsers into one input field
     -- parser parsing a list of the specified values.
     collectOptionalFieldsNE ::
       (Functor f) =>
-      MaybeT f (NonEmpty (InputFieldsParser n (Maybe a))) ->
-      MaybeT f (InputFieldsParser n [a])
-    collectOptionalFieldsNE = fmap $ fmap (catMaybes . NE.toList) . sequenceA
+      MaybeT f (NonEmpty (InputFieldsParser (Maybe a))) ->
+      MaybeT f (InputFieldsParser [a])
+    collectOptionalFieldsNE = fmap $ fmap catMaybes . P.sequenceInputFields . NE.toList
 
     -- Mark a computation as potentially failing.
     fails :: f (Maybe a) -> MaybeT f a
@@ -221,16 +231,16 @@ tableAggregationPredicates aggregationFunctions relTable = do
 
     -- Compose our monad with InputFieldsParser into one fused Applicative that
     -- acts on the parsed values directly.
-    fuse :: MaybeT f (InputFieldsParser n a) -> Compose (MaybeT f) (InputFieldsParser n) a
+    fuse :: MaybeT f (InputFieldsParser a) -> Compose (MaybeT f) InputFieldsParser a
     fuse = Compose
 
     -- The inverse of 'fuse'.
-    unfuse :: Compose (MaybeT f) (InputFieldsParser n) a -> MaybeT f (InputFieldsParser n a)
+    unfuse :: Compose (MaybeT f) InputFieldsParser a -> MaybeT f (InputFieldsParser a)
     unfuse = getCompose
 
     -- Optional input field with a default value when the field is elided or null.
     fieldOptionalDefault ::
-      forall k a. ('Input P.<: k) => G.Name -> Maybe G.Description -> a -> Parser k n a -> InputFieldsParser n a
+      forall k a. ('Input P.<: k) => G.Name -> Maybe G.Description -> a -> Parser k a -> InputFieldsParser a
     fieldOptionalDefault n d a p = fromMaybe a <$> P.fieldOptional n d p
 
 data FunctionSignature (b :: BackendType) = FunctionSignature

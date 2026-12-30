@@ -1,5 +1,5 @@
 import React from 'react';
-import { Flex, Heading } from '@radix-ui/themes';
+import { Flex } from '@radix-ui/themes';
 import { useLocation, useNavigate } from 'react-router';
 import { FaEdit, FaTimes, FaSearch, FaFilter } from 'react-icons/fa';
 import { Analytics, REDACT_EVERYTHING } from '@hasura/shared/analytics';
@@ -13,12 +13,12 @@ import {
   Text,
   DropdownMenu,
   Input,
-  SkeletonList,
   IndicatorCard,
   Badge,
   GraphqlCodeBlock,
   RelativeLink,
   useDestructivePrompt,
+  PageTitle,
 } from '@hasura/shared/ui';
 import { badgeSort } from './utils';
 import URLPreview from './URLPreview';
@@ -97,10 +97,6 @@ export const RestEndpointList: React.FC = () => {
     };
   }, [highlighted, restEndpoints, search, selectedMethods]);
 
-  if (isLoading) {
-    return <SkeletonList count={5} />;
-  }
-
   if (isError) {
     return (
       <IndicatorCard status="negative" showIcon>
@@ -144,18 +140,14 @@ export const RestEndpointList: React.FC = () => {
 
   return (
     <Analytics name="RestList" {...REDACT_EVERYTHING}>
-      <div className="p-4">
+      <div className="px-6 py-5">
         <Flex gap="2" align="center">
-          <Heading size="4">REST Endpoints</Heading>
+          <PageTitle>REST Endpoints</PageTitle>
           <Analytics
             name="restified-create-btn-from-list-page"
             passHtmlAttributesToChildren
           >
-            <Button
-              mode="primary"
-              size="sm"
-              onClick={() => navigate('/api/rest/create')}
-            >
+            <Button mode="primary" onClick={() => navigate('/api/rest/create')}>
               Create REST
             </Button>
           </Analytics>
@@ -214,6 +206,7 @@ export const RestEndpointList: React.FC = () => {
           </div>
         </Flex>
         <CardedTable
+          loading={isLoading}
           columns={[
             'DETAILS',
             'ENDPOINT',
@@ -286,6 +279,19 @@ export const RestEndpointList: React.FC = () => {
                 gap="2"
               >
                 <Analytics
+                  name="restified-edit-btn"
+                  passHtmlAttributesToChildren
+                >
+                  <Button
+                    mode="default"
+                    size="sm"
+                    leftIcon={FaEdit}
+                    onClick={onClickEdit(endpoint.endpoint.name)}
+                  >
+                    Edit
+                  </Button>
+                </Analytics>
+                <Analytics
                   name="restified-delete-btn"
                   passHtmlAttributesToChildren
                 >
@@ -302,19 +308,6 @@ export const RestEndpointList: React.FC = () => {
                     leftIcon={FaTimes}
                   >
                     Delete
-                  </Button>
-                </Analytics>
-                <Analytics
-                  name="restified-edit-btn"
-                  passHtmlAttributesToChildren
-                >
-                  <Button
-                    mode="default"
-                    size="sm"
-                    leftIcon={FaEdit}
-                    onClick={onClickEdit(endpoint.endpoint.name)}
-                  >
-                    Edit
                   </Button>
                 </Analytics>
               </Flex>,

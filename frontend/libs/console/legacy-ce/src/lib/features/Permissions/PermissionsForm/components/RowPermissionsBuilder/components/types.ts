@@ -53,10 +53,13 @@ export type RowPermissionsState = {
   permissions: Permissions;
   comparators: Comparators;
   setValue: (path: string[], value: any) => void;
-  setKey: (props: { path: string[]; key: any; type: PermissionType }) => void;
+  setKey: (props: { path: string[]; key: any; type?: PermissionType }) => void;
   setPermissions: (permissions: Permissions) => void;
+  removeEmptyClause: (path: string[], index: number) => void;
   loadRelationships?: (relationships: Relationships) => void;
   isLoading?: boolean;
+  /** True when fetching newly added relationship tables after initial hydration. */
+  isFetchingRelatedTables?: boolean;
 };
 
 export type TypesContext = {
@@ -74,6 +77,13 @@ export type TypesContext = {
 
 export type TableContext = {
   table: Table;
+  /** the source of the table */
+  source?: string;
+  /**
+   * the table is the target of a remote database relationship, where the
+   * server only accepts a column with a few comparators
+   */
+  isRemote?: boolean;
   setTable: (table: Table) => void;
   comparator?: string | undefined;
   setComparator: (comparator: string | undefined) => void;

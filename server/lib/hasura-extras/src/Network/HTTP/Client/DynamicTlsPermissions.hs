@@ -1,8 +1,7 @@
 module Network.HTTP.Client.DynamicTlsPermissions
-  ( dynamicTlsSettings,
-    CACertificates,
+  ( CACertificates,
     systemCACertificates,
-    dynamicTlsSettingsWith,
+    dynamicTlsSettings,
   )
 where
 
@@ -33,10 +32,6 @@ instance Exception TlsServiceDefinitionError where
 errorE :: String -> c
 errorE = impureThrow . TlsServiceDefinitionError
 
-dynamicTlsSettings :: IO [TlsAllow] -> IO HTTP.TLSSettings
-dynamicTlsSettings currentAllow = do
-  caCertificates <- systemCACertificates
-  return (dynamicTlsSettingsWith caCertificates currentAllow)
 
 -- | The CA certificates to validate servers' certificates with: the encodings
 -- of the certificates with each subject (a CA can have several, e.g. a renewed
@@ -80,9 +75,11 @@ chainStore (CACertificates certificates) (HTTP.CertificateChain chain) =
       Right certificate <- [HTTP.decodeSignedCertificate (SBS.fromShort encoded)]
     ]
 
--- | 'dynamicTlsSettings' with the given CA certificates.
-dynamicTlsSettingsWith :: CACertificates -> IO [TlsAllow] -> HTTP.TLSSettings
-dynamicTlsSettingsWith caCertificates currentAllow = HTTP.TLSSettings clientParams
+-- | NOTE: the system's 'CACertificates' are expensive to load, so callers
+-- should pass shared ones (see
+-- 'Network.HTTP.Client.CreateManager.sharedCACertificates').
+dynamicTlsSettings :: CACertificates -> IO [TlsAllow] -> HTTP.TLSSettings
+dynamicTlsSettings caCertificates currentAllow = HTTP.TLSSettings clientParams
   where
     clientParams :: HTTP.ClientParams
     clientParams =

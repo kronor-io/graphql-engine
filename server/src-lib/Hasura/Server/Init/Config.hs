@@ -358,7 +358,7 @@ data ServeOptionsRaw impl = ServeOptionsRaw
     rsoWebSocketMessageRateLimit :: Maybe (Refined Positive Int),
     rsoWebSocketMessageRateLimitWindow :: Maybe (Refined Positive Int),
     rsoLogMaskedVariables :: Maybe (HashSet Text),
-    rsoLogPreparedArguments :: Maybe Server.Logging.LogPreparedArguments,
+    rsoLogMaskedPreparedArguments :: Maybe Server.Logging.LogMaskedPreparedArguments,
     rsoRelayMode :: RelayModeStatus,
     rsoRemoteSchemaHealingInterval :: Maybe OptionalInterval
   }
@@ -727,7 +727,7 @@ data ServeOptions impl = ServeOptions
     soWebSocketMessageRateLimit :: Maybe (Refined Positive Int),
     soWebSocketMessageRateLimitWindow :: Refined Positive Int,
     soLogMaskedVariables :: HashSet Text,
-    soLogPreparedArguments :: Server.Logging.LogPreparedArguments,
+    soLogMaskedPreparedArguments :: Server.Logging.LogMaskedPreparedArguments,
     soRelayMode :: RelayModeStatus,
     soRemoteSchemaHealingInterval :: OptionalInterval
   }

@@ -7,7 +7,7 @@
  * and initializes the headers.
  */
 import React from 'react';
-import { renderHook, waitFor } from '@testing-library/react';
+import { act, renderHook, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { vi } from 'vitest';
 import { AuthContext } from '@hasura/shared/context';
@@ -63,7 +63,7 @@ const makeWrapper =
     </MemoryRouter>
   );
 
-const renderExplorer = (numberOfTables: number, entries = ['/']) =>
+const renderExplorer = (numberOfTables: number | undefined, entries = ['/']) =>
   renderHook(() => useApiExplorer({ numberOfTables }), {
     wrapper: makeWrapper(entries),
   });
@@ -77,6 +77,12 @@ describe('useApiExplorer initial query seeding', () => {
   it('shows the "no tables" message when there are no tables and nothing in LS', () => {
     const { result } = renderExplorer(0);
     expect(result.current.query).toContain('do not have any tables');
+  });
+
+  it('does not claim there are no tables while metadata is still loading', () => {
+    const { result } = renderExplorer(undefined);
+    expect(result.current.query).not.toContain('do not have any tables');
+    expect(result.current.query).toContain('Try out GraphQL queries here');
   });
 
   it('seeds the query from localStorage when present', () => {
@@ -105,5 +111,94 @@ describe('useApiExplorer initial query seeding', () => {
     await waitFor(() => expect(result.current.headersInitialized).toBe(true));
     // a trailing empty placeholder header is always appended
     expect(result.current.headers.length).toBeGreaterThan(0);
+  });
+});
+
+describe('useApiExplorer header changes', () => {
+  it('applies a checkbox toggle to objectHeaders immediately', async () => {
+    const { result } = renderExplorer(5);
+    await waitFor(() => expect(result.current.headersInitialized).toBe(true));
+    expect(result.current.objectHeaders).toEqual({
+      'content-type': 'application/json',
+    });
+
+    act(() => {
+      result.current.changeRequestHeader(
+        { ...result.current.headers[0], selected: false },
+        0,
+      );
+    });
+    expect(result.current.objectHeaders).toEqual({});
+
+    act(() => {
+      result.current.changeRequestHeader(
+        { ...result.current.headers[0], selected: true },
+        0,
+      );
+    });
+    expect(result.current.objectHeaders).toEqual({
+      'content-type': 'application/json',
+    });
+  });
+
+  it('defers key/value edits to objectHeaders until blur', async () => {
+    const { result } = renderExplorer(5);
+    await waitFor(() => expect(result.current.headersInitialized).toBe(true));
+
+    act(() => {
+      result.current.changeRequestHeader(
+        { ...result.current.headers[0], value: 'text/plain' },
+        0,
+      );
+    });
+    expect(result.current.objectHeaders).toEqual({
+      'content-type': 'application/json',
+    });
+
+    act(() => {
+      result.current.handleHeaderUnfocus();
+    });
+    expect(result.current.objectHeaders).toEqual({
+      'content-type': 'text/plain',
+    });
+  });
+
+  it('applies refreshed auth header values to the rows and objectHeaders', async () => {
+    const { result } = renderExplorer(5);
+    await waitFor(() => expect(result.current.headersInitialized).toBe(true));
+
+    act(() => {
+      result.current.changeRequestHeader(
+        {
+          key: 'hasura-collaborator-token',
+          value: 'IDToken old',
+          selected: true,
+          isDisabled: true,
+        },
+        result.current.headers.length - 1,
+      );
+    });
+    act(() => {
+      result.current.handleHeaderUnfocus();
+    });
+    expect(result.current.objectHeaders).toEqual({
+      'content-type': 'application/json',
+      'hasura-collaborator-token': 'IDToken old',
+    });
+
+    act(() => {
+      result.current.updateAuthHeaders({
+        'hasura-collaborator-token': 'IDToken new',
+      });
+    });
+
+    expect(
+      result.current.headers.find((h) => h.key === 'hasura-collaborator-token')
+        ?.value,
+    ).toBe('IDToken new');
+    expect(result.current.objectHeaders).toEqual({
+      'content-type': 'application/json',
+      'hasura-collaborator-token': 'IDToken new',
+    });
   });
 });

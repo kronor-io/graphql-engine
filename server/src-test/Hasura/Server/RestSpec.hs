@@ -17,6 +17,14 @@ spec = Hspec.describe "maskRequestUrl" $ do
     loggedUrl ["token"] "/api/rest/callback/eyJ.secret.jwt" ""
       `Hspec.shouldBe` ("/api/rest/callback/[MASKED]", "")
 
+  Hspec.it "masks a bound parameter when its raw segment also contains an encoded slash" $ do
+    loggedUrl ["token"] "/api/rest/callback%2Fexample" ""
+      `Hspec.shouldBe` ("/api/rest/[MASKED]", "")
+
+  Hspec.it "uses decoded path prefixes and preserves untouched raw segments" $ do
+    loggedUrl ["token"] "/%61pi/rest/%72efund/example%2Fstatus" "?page=2"
+      `Hspec.shouldBe` ("/%61pi/rest/%72efund/[MASKED]", "?page=2")
+
   Hspec.it "leaves path parameters with other names" $ do
     loggedUrl ["token"] "/api/rest/payment/123" ""
       `Hspec.shouldBe` ("/api/rest/payment/123", "")
@@ -32,6 +40,10 @@ spec = Hspec.describe "maskRequestUrl" $ do
   Hspec.it "masks query parameters with masked names, on any path" $ do
     loggedUrl ["token", "apiKey"] "/v1/graphql" "?token=abc&page=2&api%4Bey=x&apiKey=def"
       `Hspec.shouldBe` ("/v1/graphql", "?token=[MASKED]&page=2&api%4Bey=[MASKED]&apiKey=[MASKED]")
+
+  Hspec.it "only changes the logged path, not the request query string" $ do
+    loggedUrl ["token"] "/api/rest/callback/example" "?page=2"
+      `Hspec.shouldBe` ("/api/rest/callback/[MASKED]", "?page=2")
 
   Hspec.it "leaves the URL unchanged when no keys are configured" $ do
     loggedUrl [] "/api/rest/callback/eyJ.secret.jwt" "?token=abc"

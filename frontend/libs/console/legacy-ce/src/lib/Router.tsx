@@ -4,6 +4,7 @@ import Login from './components/Login/Login';
 import { NeonCallbackHandler } from './features/CloudOnboarding/NeonOnboardingWizard/components/TempCallback';
 import { SlackCallbackHandler } from './features/SchemaRegistry/components/TempSlackCallback';
 import AuthProvider from './shared/auth/AuthProvider';
+import { AuthenticatedRoute } from './shared/auth';
 import getEventRoutes from './features/Eventing/routes';
 import getActionRoutes from './features/Actions/routes';
 import { ApiContainer, ApiExplorer } from './features/ApiExplorer';
@@ -21,7 +22,14 @@ import {
 import InheritedRoles from './features/Settings/components/InheritedRoles/InheritedRoles';
 import { getRemoteSchemaRoutes } from './features/RemoteSchema';
 import makeDataRouter from './features/Data/routes';
-import { ApiSecurityTabEELiteWrapper } from './features/EETrial';
+import {
+  ApiSecurityTabEELiteWrapper,
+  MultipleAdminSecretsPage,
+  MultipleJWTSecretsPage,
+} from './features/EETrial';
+import { PrometheusSettings } from './features/Prometheus';
+import { QueryResponseCaching } from './features/QueryResponseCaching';
+import { OpenTelemetryFeature } from './features/OpenTelemetry';
 
 const Router = () => {
   return (
@@ -44,7 +52,14 @@ const Router = () => {
           element={<SlackCallbackHandler />}
         />
 
-        <Route path="" element={<Main />}>
+        <Route
+          path=""
+          element={
+            <AuthenticatedRoute>
+              <Main />
+            </AuthenticatedRoute>
+          }
+        >
           <Route index element={<Navigate to="api/api-explorer" replace />} />
           <Route path="api" element={<ApiContainer />}>
             <Route index element={<Navigate to="api-explorer" replace />} />
@@ -66,6 +81,25 @@ const Router = () => {
             <Route path="about" element={<About />} />
             <Route path="inherited-roles" element={<InheritedRoles />} />
             <Route path="insecure-domain" element={<InsecureDomains />} />
+            {/* EE-lite pages linked from the Settings sidebar; each page gates
+                itself on useEELiteAccess() and renders nothing when forbidden. */}
+            <Route
+              path="prometheus-settings"
+              element={<PrometheusSettings />}
+            />
+            <Route path="opentelemetry" element={<OpenTelemetryFeature />} />
+            <Route
+              path="query-response-caching"
+              element={<QueryResponseCaching />}
+            />
+            <Route
+              path="multiple-admin-secrets"
+              element={<MultipleAdminSecretsPage />}
+            />
+            <Route
+              path="multiple-jwt-secrets"
+              element={<MultipleJWTSecretsPage />}
+            />
             {/* <Route path="feature-flags" element={<FeatureFlags />} /> */}
           </Route>
           {makeDataRouter()}
