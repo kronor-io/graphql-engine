@@ -103,7 +103,7 @@ tableFieldEntries fields =
 -- | An input object with a field per field of a table that is part of it,
 -- followed by some trailing fields. See Note [Data-driven table input
 -- objects].
-data TableObject b e t n x = TableObject
+data TableObject b e t x = TableObject
   { toName :: G.Name,
     toDescription :: Maybe G.Description,
     -- | the fields of the table (or logical model)
@@ -117,23 +117,23 @@ data TableObject b e t n x = TableObject
     toFieldDefinition :: FieldInfo b -> e -> G.Name -> P.Definition P.InputFieldInfo,
     -- | parse the given value of a field of the object, the way
     -- 'P.fieldOptional' does
-    toParseField :: FieldInfo b -> e -> G.Name -> P.InputValue P.Variable -> n (Maybe x),
+    toParseField :: FieldInfo b -> e -> G.Name -> P.InputValue P.Variable -> P.Parse (Maybe x),
     -- | the fields after the table's ones, each of which only exists if
     -- 'toTrailingField' returns it
     toTrailing :: [t],
-    toTrailingField :: t -> Maybe (TrailingField n x)
+    toTrailingField :: t -> Maybe (TrailingField x)
   }
 
 -- | A field of a table input object that comes after the table's fields.
-data TrailingField n x = TrailingField
+data TrailingField x = TrailingField
   { tfName :: G.Name,
     -- | lazy: only needed for introspection
     tfDefinition :: ~(P.Definition P.InputFieldInfo),
     -- | parse the given value of the field, the way 'P.fieldOptional' does
-    tfParse :: P.InputValue P.Variable -> n (Maybe x)
+    tfParse :: P.InputValue P.Variable -> P.Parse (Maybe x)
   }
 
-tableObject :: forall b e t n x. (P.MonadParse n) => TableObject b e t n x -> Parser 'Input n [x]
+tableObject :: forall b e t x. TableObject b e t x -> Parser 'Input [x]
 {-# INLINE tableObject #-}
 tableObject TableObject {..} =
   P.objectWith toName toDescription definitions parseFields
@@ -194,7 +194,7 @@ data Given b e = Given (FieldInfo b) e G.Name (P.InputValue P.Variable)
 
 -- | The definition of a field of an input object that 'P.fieldOptional'
 -- would make.
-optionalFieldDefinition :: ('Input P.<: k) => G.Name -> Parser k n a -> P.Definition P.InputFieldInfo
+optionalFieldDefinition :: ('Input P.<: k) => G.Name -> Parser k a -> P.Definition P.InputFieldInfo
 optionalFieldDefinition fieldName parser =
   P.Definition fieldName Nothing Nothing [] $ P.InputFieldInfo (P.nullableType $ P.pType parser) Nothing
 
@@ -212,15 +212,15 @@ columnFieldName = \case
 -- it: the given fields, in the list's order. The elements' parsers are meant
 -- to be shared (see 'sharedParsers').
 listObject ::
-  forall k n c a.
-  (P.MonadParse n, 'Input P.<: k) =>
+  forall k c a.
+  ('Input P.<: k) =>
   G.Name ->
   Maybe G.Description ->
   -- | the name and description of the field of an element
   (c -> G.Name) ->
   (c -> Maybe G.Description) ->
-  [(c, Parser k n a)] ->
-  Parser 'Input n [(c, a)]
+  [(c, Parser k a)] ->
+  Parser 'Input [(c, a)]
 {-# INLINE listObject #-}
 listObject name description fieldName fieldDescription fields =
   P.objectWith name description definitions parseFields

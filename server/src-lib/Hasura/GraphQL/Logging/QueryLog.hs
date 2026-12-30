@@ -6,6 +6,7 @@ module Hasura.GraphQL.Logging.QueryLog
     GeneratedQuery (..),
     MonadQueryLog (..),
     QueryLogKind (..),
+    maskPreparedArguments,
     maskQueryLog,
     maskPreparedArguments,
     maskGQLReqVariables,

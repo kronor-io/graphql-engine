@@ -348,7 +348,13 @@ serveOptions =
       soPreserve401Errors = Init.MapEverythingTo200,
       soServerTimeout = Init._default Init.serverTimeoutOption,
       soLogMaskedVariables = Set.empty,
-      soLogPreparedArguments = Init._default Init.logPreparedArgumentsOption,
+      soLogMaskedPreparedArguments = Init._default Init.logMaskedPreparedArgumentsOption,
+      soMaxRequestBodyLength = Init._default Init.maxRequestBodyLengthOption,
+      soTokenPollInterval = Init._default Init.tokenPollIntervalOption,
+      soWebSocketFramePayloadSizeLimit = Init._default Init.webSocketFramePayloadSizeLimitOption,
+      soWebSocketMessageDataSizeLimit = Init._default Init.webSocketMessageDataSizeLimitOption,
+      soWebSocketMessageRateLimit = Nothing,
+      soWebSocketMessageRateLimitWindow = Init._default Init.webSocketMessageRateLimitWindowOption,
       soRelayMode = Init.RelayModeEnabled,
       soRemoteSchemaHealingInterval = Init._default Init.remoteSchemaHealingIntervalOption
     }

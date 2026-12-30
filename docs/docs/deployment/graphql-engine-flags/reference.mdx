@@ -127,17 +127,36 @@ Authentication via the `x-hasura-admin-secret` request header is disabled.
 | **Accepted values** | Boolean                               |
 | **Options**         | `true` or `false`                     |
 | **Default**         | `false`                               |
-| **Supported in**    | CE and Enterprise Edition             |
+| **Supported in**    | CE, Enterprise Edition, and eligible Cloud v2 projects |
 
-When enabled in CE, you must configure either `HASURA_GRAPHQL_AUTH_HOOK` or `HASURA_GRAPHQL_JWT_SECRET`. In self-hosted
-Enterprise Edition, you must configure at least one of `HASURA_GRAPHQL_AUTH_HOOK`, `HASURA_GRAPHQL_JWT_SECRET`,
-`HASURA_GRAPHQL_JWT_SECRETS`, or `HASURA_GRAPHQL_SSO_PROVIDERS`.
+When enabled in CE, configure `HASURA_GRAPHQL_AUTH_HOOK`, `HASURA_GRAPHQL_JWT_SECRET`, or
+`HASURA_GRAPHQL_UNAUTHORIZED_ROLE`. In self-hosted Enterprise Edition, you can also configure
+`HASURA_GRAPHQL_JWT_SECRETS` or `HASURA_GRAPHQL_SSO_PROVIDERS`.
+
+If neither JWT nor an auth hook is configured, requests fall back to `HASURA_GRAPHQL_UNAUTHORIZED_ROLE` when it is set.
+The role is fixed: request headers cannot override it or grant admin-secret or backend-only access. Without an
+unauthorized role, requests that are not authenticated by another configured method are rejected. The unauthorized role
+cannot be `admin` when the admin secret is disabled.
 
 :::warning CE console and metadata APIs
 
 The CE Console cannot authenticate when admin-secret authentication is disabled. For CE deployments, set
 `HASURA_GRAPHQL_ENABLE_CONSOLE=false` and `HASURA_GRAPHQL_ENABLED_APIS=graphql` unless you intentionally expose another
 API configuration.
+
+:::
+
+:::note Cloud v2
+
+This setting is opt-in where available. Add it using its full name in the project’s Env Vars settings. Before enabling
+it, configure application authentication and replace any
+admin-secret credentials in management automation. The Cloud Console uses Hasura sign-in. For direct metadata
+requests (including the CLI), send `Hasura-Collaborator-Token: pat <Cloud PAT>` using a personal access token for an
+account with project admin access. The hosted GitHub deployment workflow uses the project admin secret and cannot
+be used while admin-secret authentication is disabled.
+
+A change is applied asynchronously. Check that the new project configuration is active before relying on it. Setting
+the flag to `false` or removing it restores admin-secret authentication without changing the stored secret.
 
 :::
 
@@ -385,7 +404,8 @@ Used to set the default [naming convention](/schema/postgres/naming-convention.m
 
 By default, even when `graphql-default` is selected, the following names keep using `hasura-default`-style (snake_case)
 casing, to preserve backward compatibility with schemas generated before September 2023. Enable this flag to opt in to
-the full `graphql-default`.
+the full `graphql-default`. The flag also applies a source's type name prefix and suffix to the input types of
+aggregation predicates, whatever the naming convention.
 
 |                     |                                        |
 | ------------------- | -------------------------------------- |
@@ -1443,7 +1463,9 @@ Add SQL and GraphQL queries to the OTLP traces.
 ### Unauthorized Role
 
 This identifies an [unauthorized role](/auth/authentication/unauthenticated-access.mdx), used when the
-`x-hasura-admin-key` is not sent or the `Authorization` header is absent in JWT mode.
+`x-hasura-admin-key` is not sent or the `Authorization` header is absent in JWT mode. When
+`HASURA_GRAPHQL_DISABLE_ADMIN_SECRET=true` and neither JWT nor an auth hook is configured, requests use this role
+regardless of any admin-secret or role headers.
 
 |                     |                                                                                                                                   |
 | ------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
@@ -1596,25 +1618,27 @@ disabled. **This can be a potential security flaw!** This configuration is only 
 | **Options**         | `true` or `false`                  |
 | **Supported in**    | CE, Enterprise Edition             |
 
-### Masked request variables in logs
+### Masked request variables in logs {#masked-request-variables-in-query-log}
 
 Sets a list of variable names to be masked in logs. Wherever one of these names appears as a key, at any depth, its
 value is replaced with `"[MASKED]"` in:
 
-- `query-log`: the GraphQL request variables. The generated SQL's prepared arguments are positional and carry no names;
-  see [Prepared argument values in query logs](#prepared-argument-values-in-query-logs).
+- `query-log`: the GraphQL request variables and matching keys inside JSON SQL argument values.
 - `http-log`: the request payload attached to the log, which is only present when `query-log` is enabled or
   `HASURA_GRAPHQL_HTTP_LOG_QUERY_ONLY_ON_ERROR` is set and the request fails. Every key of the payload is matched, not
   only the keys under `variables`.
-- `websocket-log`: the GraphQL request variables of subscription and operation events.
+- `websocket-log`: the GraphQL request variables of subscription and operation events. Matching keys are also masked
+  in the internal WebSocket receive debug log if it is enabled and configured to capture payloads.
 
-The names are also matched against the request URL, in `http-log`'s `url` and in the request's trace span (its name and
-`http.target`): the values of query parameters with a masked name, and the path segments that a
-[REST endpoint](/restified/overview.mdx) binds to a masked parameter name, e.g. `/api/rest/callback/[MASKED]` for an
-endpoint `callback/:token` when `token` is masked.
+The names also mask path segments that a [REST endpoint](/restified/overview.mdx) binds to a named parameter, for
+example `/api/rest/callback/[MASKED]` for an endpoint `callback/:token` when `token` is masked. This applies to the path
+recorded in `http-log`'s `url` and the request's trace span (its name and `http.target`). The values of URL query
+parameters with a masked name are masked in the span's `http.target`.
 
-Values written inline in the GraphQL query text are not masked; pass sensitive values as variables. A request body that
-cannot be parsed as JSON is logged as is.
+When at least one name is configured, invalid JSON request bodies are omitted from HTTP error logs and censored in
+WebSocket receive debug logs. Choose names carefully: a name like `query` or `operationName` also masks that field when
+it appears as a key in an HTTP payload. Inline GraphQL values and positional values in Postgres error details are not
+matched by name. Pass sensitive GraphQL values as variables. This setting is not available on Hasura Cloud.
 
 |                     |                                       |
 | ------------------- | ------------------------------------- |
@@ -1623,19 +1647,33 @@ cannot be parsed as JSON is logged as is.
 | **Accepted values** | String (Comma-separated list)         |
 | **Supported in**    | CE, Enterprise Edition                |
 
-### Prepared argument values in query logs
+### Masked prepared arguments in logs
 
-Whether `query-log` includes the values of the generated SQL's prepared arguments. When `false`, each value is replaced
-with `"[MASKED]"`, keeping its position, e.g. `"prepared_arguments": [[2, "[MASKED]"]]`. The arguments are positional,
-so [masked request variables](#masked-request-variables-in-logs) cannot match them by name: a value used in a `where`
-filter or an insert is logged here even when the variable it came from is masked.
+When `true`, `query-log` replaces each logged Postgres-family prepared argument value with `"[MASKED]"` while keeping
+its position, e.g. `"prepared_arguments": [[2, "[MASKED]"]]`. This includes the session variables argument.
 
-|                     |                                         |
-| ------------------- | --------------------------------------- |
-| **Flag**            | `--log-prepared-arguments <true/false>` |
-| **Env var**         | `HASURA_GRAPHQL_LOG_PREPARED_ARGUMENTS` |
-| **Accepted values** | Boolean                                 |
-| **Default**         | `true`                                  |
-| **Supported in**    | CE, Enterprise Edition                  |
+The setting also masks positional `arguments` in structured Postgres transaction errors in HTTP, WebSocket, subscription
+poller, and event-trigger logs. In Enterprise Edition, it also covers HTTP response logs (including errors from batched
+GraphQL requests) and masks bound values in Postgres live query and streaming subscription cohort diagnostics, including
+session, query, synthetic, and cursor values. The default, `false`, preserves existing logging behavior.
+
+This setting does not rewrite SQL, free-form database error messages, GraphQL request variables, or client responses.
+It does not redact values inlined in generated SQL, including on backends that do not log a separate argument array.
+Use [masked request variables](#masked-request-variables-in-query-log) to redact values by GraphQL variable name.
+
+|                     |                                                |
+| ------------------- | ---------------------------------------------- |
+| **Flag**            | `--log-masked-prepared-arguments <true/false>` |
+| **Env var**         | `HASURA_GRAPHQL_REDACT_PREPARED_ARGUMENTS_IN_LOGS` |
+| **Accepted values** | Boolean                                        |
+| **Default**         | `false`                                        |
+| **Supported in**    | CE, Enterprise Edition                         |
+
+:::info Note
+
+`HASURA_GRAPHQL_LOG_PREPARED_ARGUMENTS=false`, an earlier spelling of this setting, still enables masking unless
+`HASURA_GRAPHQL_REDACT_PREPARED_ARGUMENTS_IN_LOGS` is set. The `--log-prepared-arguments` flag was removed.
+
+:::
 
 </div>

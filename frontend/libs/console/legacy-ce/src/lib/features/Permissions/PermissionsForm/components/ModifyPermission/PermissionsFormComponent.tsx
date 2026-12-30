@@ -32,7 +32,7 @@ import ColumnPresetsSection from '../ColumnPresets';
 import AggregationSection from '../Aggregation';
 import BackendOnlySection from '../BackendOnly';
 
-export interface ComponentProps {
+interface ComponentProps {
   metadata: Metadata['metadata'];
   dataSource: Source;
   table: MetadataTable;
@@ -61,6 +61,31 @@ const PermissionsFormComponent = ({
   const { dropTablePermission, isPending: isDroppingTable } =
     useDropTablePermission();
   const destructiveConfirm = useDestructiveConfirm();
+
+  // Track whether any active RowPermissionBuilder (pre-update or post-update)
+  // is still hydrating its initial select options so Save stays locked until
+  // all dropdowns have their options ready.
+  const [loadingBuilders, setLoadingBuilders] = React.useState<
+    Record<string, boolean>
+  >({});
+  const isHydratingRowPermissionOptions =
+    Object.values(loadingBuilders).some(Boolean);
+  const updateBuilderLoading = React.useCallback(
+    (key: string, isLoading: boolean) => {
+      setLoadingBuilders((prev) =>
+        prev[key] === isLoading ? prev : { ...prev, [key]: isLoading },
+      );
+    },
+    [],
+  );
+  const handlePrimaryBuilderLoadingChange = React.useCallback(
+    (isLoading: boolean) => updateBuilderLoading('primary', isLoading),
+    [updateBuilderLoading],
+  );
+  const handlePostUpdateBuilderLoadingChange = React.useCallback(
+    (isLoading: boolean) => updateBuilderLoading('post_update', isLoading),
+    [updateBuilderLoading],
+  );
 
   const { submit, isPending: formLoading } = useSubmitForm({
     dataSourceName: dataSource.name,
@@ -134,7 +159,7 @@ const PermissionsFormComponent = ({
 
   return (
     <Form onSubmit={onSubmit}>
-      <div className="md:w-10/12 p-4">
+      <div className="p-4">
         <Flex align="center" gap="4" className="pb-4">
           {Boolean(showCloseButton) && (
             <Button size="1" mode="default" type="button" onClick={handleClose}>
@@ -146,7 +171,7 @@ const PermissionsFormComponent = ({
             {queryType}
           </Text>
         </Flex>
-        <div className="mb-4">
+        <div className="mb-4 md:w-10/12 lg:w-8/12">
           <TextAreaField
             label="Comments"
             labelIcon={<FaRegComment />}
@@ -182,6 +207,7 @@ const PermissionsFormComponent = ({
               source={dataSource}
               supportedOperators={defaultValues?.supportedOperators ?? []}
               defaultValues={defaultValues}
+              onOptionsLoadingChange={handlePrimaryBuilderLoadingChange}
             />
             {queryType === 'update' && (
               <div data-testid="post-update-check-container">
@@ -204,6 +230,7 @@ const PermissionsFormComponent = ({
                   source={dataSource}
                   supportedOperators={defaultValues?.supportedOperators ?? []}
                   defaultValues={defaultValues}
+                  onOptionsLoadingChange={handlePostUpdateBuilderLoadingChange}
                 />
               </div>
             )}
@@ -255,13 +282,17 @@ const PermissionsFormComponent = ({
             type="submit"
             mode="primary"
             title={
-              (queryType === 'insert' && checkType === 'none') ||
-              filterType === 'none'
-                ? 'You must select an option for row permissions'
-                : 'Submit'
+              isHydratingRowPermissionOptions
+                ? 'Waiting for permission options to finish loading'
+                : (queryType === 'insert' && checkType === 'none') ||
+                    filterType === 'none'
+                  ? 'You must select an option for row permissions'
+                  : 'Submit'
             }
             loading={formLoading}
-            disabled={formLoading || isDroppingTable}
+            disabled={
+              formLoading || isDroppingTable || isHydratingRowPermissionOptions
+            }
           >
             Save Permissions
           </Button>

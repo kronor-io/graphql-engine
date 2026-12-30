@@ -13,7 +13,7 @@ import Data.Has
 import Data.List.NonEmpty qualified as NE
 import Data.Text.Casing (GQLNameIdentifier)
 import Data.Text.Extended ((<>>))
-import Hasura.GraphQL.Parser.Class
+import Hasura.GraphQL.Parser.Monad
 import Hasura.GraphQL.Schema.Backend
 import Hasura.GraphQL.Schema.BoolExp (AggregationPredicatesSchema)
 import Hasura.GraphQL.Schema.Common
@@ -46,10 +46,8 @@ import Language.GraphQL.Draft.Syntax qualified as G
 
 -- | Argument to limit the maximum number of results returned in a single batch.
 cursorBatchSizeArg ::
-  forall n.
-  (P.IsParse n) =>
   NamingCase ->
-  InputFieldsParser n Int
+  InputFieldsParser Int
 cursorBatchSizeArg tCase =
   fromIntegral
     <$> P.field batchSizeName batchSizeDesc P.nonNegativeInt
@@ -64,9 +62,9 @@ cursorBatchSizeArg tCase =
 -- >   DESC
 -- > }
 cursorOrderingArgParser ::
-  forall b r m n.
-  (MonadBuildSourceSchema b r m n) =>
-  SchemaT r m (Parser 'Both n CursorOrdering)
+  forall b r m.
+  (MonadBuildSourceSchema b r m) =>
+  SchemaT r m (Parser 'Both CursorOrdering)
 cursorOrderingArgParser = do
   sourceInfo :: SourceInfo b <- asks getter
   let customization = _siCustomization sourceInfo
@@ -92,9 +90,9 @@ cursorOrderingArgParser = do
 -- | Argument to specify the ordering of the cursor.
 -- > ordering: cursor_ordering
 cursorOrderingArg ::
-  forall b r m n.
-  (MonadBuildSourceSchema b r m n) =>
-  SchemaT r m (InputFieldsParser n (Maybe CursorOrdering))
+  forall b r m.
+  (MonadBuildSourceSchema b r m) =>
+  SchemaT r m (InputFieldsParser (Maybe CursorOrdering))
 cursorOrderingArg = do
   cursorOrderingParser' <- cursorOrderingArgParser @b
   pure $ P.fieldOptional Name._ordering (Just $ G.Description "cursor ordering") cursorOrderingParser'
@@ -107,11 +105,11 @@ cursorOrderingArg = do
 --     ...
 -- > }
 streamColumnValueParser ::
-  forall b r m n.
-  (MonadBuildSchema b r m n) =>
+  forall b r m.
+  (MonadBuildSchema b r m) =>
   GQLNameIdentifier ->
   NE.NonEmpty (ColumnInfo b, IR.AnnRedactionExpUnpreparedValue b) ->
-  SchemaT r m (Parser 'Input n [(ColumnInfo b, IR.AnnRedactionExpUnpreparedValue b, ColumnValue b)])
+  SchemaT r m (Parser 'Input [(ColumnInfo b, IR.AnnRedactionExpUnpreparedValue b, ColumnValue b)])
 streamColumnValueParser tableGQLIdentifier colInfos = do
   sourceInfo :: SourceInfo b <- asks getter
   let sourceName = _siName sourceInfo
@@ -136,11 +134,11 @@ streamColumnValueParser tableGQLIdentifier colInfos = do
 -- | Argument to accept the initial value from where the streaming should start.
 -- > initial_value: table_stream_cursor_value_input!
 streamColumnValueParserArg ::
-  forall b r m n.
-  (MonadBuildSchema b r m n) =>
+  forall b r m.
+  (MonadBuildSchema b r m) =>
   GQLNameIdentifier ->
   NE.NonEmpty (ColumnInfo b, IR.AnnRedactionExpUnpreparedValue b) ->
-  SchemaT r m (InputFieldsParser n [(ColumnInfo b, IR.AnnRedactionExpUnpreparedValue b, ColumnValue b)])
+  SchemaT r m (InputFieldsParser [(ColumnInfo b, IR.AnnRedactionExpUnpreparedValue b, ColumnValue b)])
 streamColumnValueParserArg tableGQLIdentifier nonEmptyColInfos = do
   tCase <- retrieve $ _rscNamingConvention . _siCustomization @b
   columnValueParser <- streamColumnValueParser tableGQLIdentifier nonEmptyColInfos
@@ -152,11 +150,11 @@ streamColumnValueParserArg tableGQLIdentifier nonEmptyColInfos = do
 --   then a parse error is thrown.
 -- >
 tableStreamColumnArg ::
-  forall b r m n.
-  (MonadBuildSchema b r m n) =>
+  forall b r m.
+  (MonadBuildSchema b r m) =>
   GQLNameIdentifier ->
   NE.NonEmpty (ColumnInfo b, IR.AnnRedactionExpUnpreparedValue b) ->
-  SchemaT r m (InputFieldsParser n [IR.StreamCursorItem b (IR.UnpreparedValue b)])
+  SchemaT r m (InputFieldsParser [IR.StreamCursorItem b (IR.UnpreparedValue b)])
 tableStreamColumnArg tableGQLIdentifier colInfos = do
   cursorOrderingParser <- cursorOrderingArg @b
   streamColumnParser <- streamColumnValueParserArg tableGQLIdentifier colInfos
@@ -172,10 +170,10 @@ tableStreamColumnArg tableGQLIdentifier colInfos = do
 -- >   ordering: cursor_ordering
 -- > }
 tableStreamCursorExp ::
-  forall m n r b.
-  (MonadBuildSchema b r m n) =>
+  forall m r b.
+  (MonadBuildSchema b r m) =>
   TableInfo b ->
-  SchemaT r m (Maybe (Parser 'Input n [(IR.StreamCursorItem b (IR.UnpreparedValue b))]))
+  SchemaT r m (Maybe (Parser 'Input [(IR.StreamCursorItem b (IR.UnpreparedValue b))]))
 tableStreamCursorExp tableInfo = runMaybeT do
   sourceInfo :: SourceInfo b <- asks getter
   let sourceName = _siName sourceInfo
@@ -185,7 +183,7 @@ tableStreamCursorExp tableInfo = runMaybeT do
       mkTypename = runMkTypename $ _rscTypeNames customization
   tableGQLName <- getTableGQLName tableInfo
   tableGQLIdentifier <- getTableIdentifierName tableInfo
-  columnInfos <- mapMaybe (\(column, redactionExp) -> (,redactionExp) <$> column ^? _SCIScalarColumn) <$> tableSelectColumns tableInfo
+  columnInfos <- mapMaybe (\(column, redactionExp) -> (,redactionExp) <$> column ^? _SCIScalarColumn) <$> lift (tableSelectColumns tableInfo)
   columnInfosNE <- hoistMaybe $ NE.nonEmpty columnInfos
   lift $ memoizeOn 'tableStreamCursorExp (sourceName, tableName) do
     columnParsers <- tableStreamColumnArg tableGQLIdentifier columnInfosNE
@@ -196,10 +194,10 @@ tableStreamCursorExp tableInfo = runMaybeT do
 -- | Argument to accept the cursor input object.
 -- > cursor: [table_stream_cursor_input]!
 tableStreamCursorArg ::
-  forall b r m n.
-  (MonadBuildSchema b r m n) =>
+  forall b r m.
+  (MonadBuildSchema b r m) =>
   TableInfo b ->
-  SchemaT r m (Maybe (InputFieldsParser n [IR.StreamCursorItem b (IR.UnpreparedValue b)]))
+  SchemaT r m (Maybe (InputFieldsParser [IR.StreamCursorItem b (IR.UnpreparedValue b)]))
 tableStreamCursorArg tableInfo = runMaybeT do
   cursorParser <- MaybeT $ tableStreamCursorExp tableInfo
   pure $ do
@@ -213,12 +211,12 @@ tableStreamCursorArg tableInfo = runMaybeT do
 -- | Arguments to the streaming subscription field.
 -- > table_stream (cursor: [table_stream_cursor_input]!, batch_size: Int!, where: table_bool_exp)
 tableStreamArguments ::
-  forall b r m n.
+  forall b r m.
   ( AggregationPredicatesSchema b,
-    MonadBuildSchema b r m n
+    MonadBuildSchema b r m
   ) =>
   TableInfo b ->
-  SchemaT r m (Maybe (InputFieldsParser n (SelectStreamArgs b)))
+  SchemaT r m (Maybe (InputFieldsParser (SelectStreamArgs b)))
 tableStreamArguments tableInfo = runMaybeT $ do
   tCase <- retrieve $ _rscNamingConvention . _siCustomization @b
   whereParser <- lift $ tableWhereArg tableInfo
@@ -236,8 +234,8 @@ tableStreamArguments tableInfo = runMaybeT $ do
 
 -- | Field parser for a streaming subscription for a table.
 selectStreamTable ::
-  forall b r m n.
-  ( MonadBuildSchema b r m n,
+  forall b r m.
+  ( MonadBuildSchema b r m,
     AggregationPredicatesSchema b,
     BackendTableSelectSchema b
   ) =>
@@ -247,7 +245,7 @@ selectStreamTable ::
   G.Name ->
   -- | field description, if any
   Maybe G.Description ->
-  SchemaT r m (Maybe (P.FieldParser n (StreamSelectExp b)))
+  SchemaT r m (Maybe (P.FieldParser (StreamSelectExp b)))
 selectStreamTable tableInfo fieldName description = runMaybeT $ do
   sourceInfo :: SourceInfo b <- asks getter
   let sourceName = _siName sourceInfo

@@ -1,3 +1,5 @@
+{-# LANGUAGE QuasiQuotes #-}
+
 module Hasura.Server.LoggingSpec
   ( spec,
   )
@@ -7,8 +9,10 @@ import Control.Lens (toListOf)
 import Data.Aeson qualified as J
 import Data.Aeson.Lens (key, values)
 import Data.Aeson.QQ.Simple (aesonQQ)
+import Data.ByteString (ByteString)
+import Data.ByteString.Lazy qualified as BL
 import Data.HashSet qualified as HashSet
-import Hasura.Base.Error (Code (..), err400)
+import Hasura.Base.Error (Code (..), QErr, err400, err401)
 import Hasura.GraphQL.ParameterizedQueryHash (mkUnsafeParameterizedQueryHash)
 import Hasura.GraphQL.Transport.HTTP.Protocol qualified as GH
 import Hasura.Logging qualified as L
@@ -28,6 +32,18 @@ spec = Hspec.describe "http-log variable masking" $ do
     Hspec.it "leaves the logged request unchanged when no keys are configured" $ do
       olQuery (hlcOperation (accessLog (settings HashSet.empty) singleRequest Nothing))
         `Hspec.shouldBe` Just singleRequest
+
+    Hspec.it "masks the operation name when only that field is logged" $ do
+      let errorOnlySettings =
+            (settings (HashSet.singleton "operationName"))
+              { _lsHttpLogQueryOnlyOnError = HttpLogQueryOnlyOnErrorEnabled
+              }
+      olQuery (hlcOperation (accessLog errorOnlySettings [aesonQQ|{"operationName":"example"}|] Nothing))
+        `Hspec.shouldBe` Just [aesonQQ|{"operationName":"[MASKED]"}|]
+
+    Hspec.it "does not add the query string to the logged URL" $ do
+      hlPath (hlcHttpInfo (accessLog maskedSettings singleRequest Nothing))
+        `Hspec.shouldBe` "/v1/graphql"
 
     Hspec.it "masks matching keys in every operation of a batched request" $ do
       let batchedRequest = J.toJSON [singleRequest, singleRequest]
@@ -58,7 +74,47 @@ spec = Hspec.describe "http-log variable masking" $ do
               Nothing
               []
       olQuery (hlcOperation ctx) `Hspec.shouldBe` Just maskedSingleRequest
+
+    Hspec.it "masks a JSON REST payload that the handler did not parse for logging" $ do
+      let payload = [aesonQQ|{"password":"example","page":2}|]
+          op = errorOperation maskedSettings "/api/rest/example" (J.encode (payload :: J.Value)) (err400 ValidationFailed "failed")
+      olQuery op `Hspec.shouldBe` Just [aesonQQ|{"password":"[MASKED]","page":2}|]
+      olRawQuery op `Hspec.shouldBe` Nothing
+
+    Hspec.it "masks an unparsed JSON body on authentication failure" $ do
+      let op = errorOperation maskedSettings "/v1/graphql/explain" (J.encode singleRequest) (err401 AccessDenied "denied")
+      olQuery op `Hspec.shouldBe` Just maskedSingleRequest
+      olRawQuery op `Hspec.shouldBe` Nothing
+
+    Hspec.it "omits invalid JSON when masking is enabled" $ do
+      let op = errorOperation maskedSettings "/api/rest/example" "not JSON" (err400 ValidationFailed "failed")
+      olQuery op `Hspec.shouldBe` Nothing
+      olRawQuery op `Hspec.shouldBe` Nothing
+
+    Hspec.it "preserves legacy raw logging with no configured names" $ do
+      let op = errorOperation (settings HashSet.empty) "/v1/graphql" "not JSON" (err400 ValidationFailed "failed")
+      olQuery op `Hspec.shouldBe` Nothing
+      olRawQuery op `Hspec.shouldBe` Just "not JSON"
+
+    Hspec.it "does not log unparsed bodies when payload logging is disabled for metadata" $ do
+      let op = errorOperation maskedSettings "/v1/metadata" (J.encode singleRequest) (err401 AccessDenied "denied")
+      olQuery op `Hspec.shouldBe` Just [aesonQQ|{"type":null}|]
+      olRawQuery op `Hspec.shouldBe` Nothing
   where
+    errorOperation :: LoggingSettings -> ByteString -> BL.ByteString -> QErr -> OperationLog
+    errorOperation loggingSettings path body err =
+      hlcOperation
+        $ mkHttpErrorLogContext
+          Nothing
+          loggingSettings
+          (RequestId "request-id")
+          (Wai.defaultRequest {Wai.rawPathInfo = path})
+          (body, Nothing)
+          err
+          Nothing
+          Nothing
+          []
+
     accessLog loggingSettings parsedReq =
       mkHttpAccessLogContext
         Nothing
@@ -73,7 +129,7 @@ spec = Hspec.describe "http-log variable masking" $ do
         []
         RequestModeSingle
 
-    graphqlRequest = Wai.defaultRequest {Wai.rawPathInfo = "/v1/graphql"}
+    graphqlRequest = Wai.defaultRequest {Wai.rawPathInfo = "/v1/graphql", Wai.rawQueryString = "?page=2"}
 
     maskedSettings = settings (HashSet.fromList ["password", "apiKey"])
 
@@ -117,7 +173,7 @@ settings maskedKeys =
       _lsMetadataQueryLoggingMode = MetadataQueryLoggingDisabled,
       _lsHttpLogQueryOnlyOnError = HttpLogQueryOnlyOnErrorDisabled,
       _lsLogMaskedVariables = maskedKeys,
-      _lsLogPreparedArguments = LogPreparedArgumentsEnabled,
+      _lsLogMaskedPreparedArguments = LogMaskedPreparedArgumentsDisabled,
       _lsTriggersErrorLogLevelStatus = TriggersErrorLogLevelDisabled,
       _lsRedactEventTriggerLogs = RedactEventTriggerLogsDisabled,
       _lsRedactScheduledTriggerLogs = RedactScheduledTriggerLogsDisabled,

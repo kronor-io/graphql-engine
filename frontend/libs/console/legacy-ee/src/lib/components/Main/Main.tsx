@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { Outlet, useLocation, useNavigate } from 'react-router';
 import { FaChartLine, FaServer } from 'react-icons/fa';
 import {
@@ -21,7 +21,7 @@ import { moduleName } from '../Services/Metrics/constants';
 import { shouldRedirectToMetadataStatus } from './metadataStatusRedirect';
 import { useAppContext } from '@hasura/shared/context';
 import { CLI_CONSOLE_MODE, METADATA_STATUS_PATH } from '@hasura/shared/types';
-import useEnterpriseAuth from '../../shared/auth/useEnterpriseAuth';
+import { useAuthContext } from '../../shared/auth/context';
 import { useInconsistentMetadata, useMetadata } from '@hasura/metadata/api';
 import { Badge, DropdownMenu, hasuraToast } from '@hasura/shared/ui';
 import { InitializeTelemetry } from '@hasura/shared/analytics';
@@ -30,17 +30,25 @@ import { CiLogout } from 'react-icons/ci';
 const Main = () => {
   const location = useLocation();
   const navigate = useNavigate();
-  const { logout, privileges } = useEnterpriseAuth();
+  const { logout, privileges } = useAuthContext();
   const { refreshCatalogState } = useCatalogState();
   const { serverVersion, envVars } = useAppContext();
   const { consoleState } = useTelemetryStore();
-  const { data: meta } = useMetadata();
-  const { data: inconsistentMetadata, isLoading: inconsistentLoading } =
-    useInconsistentMetadata();
   const accessState = checkAccess(privileges);
+  const canAccessData = hasDataAccess(privileges);
+  // the metadata API is admin-only. A 4xx response logs the user out, so
+  // collaborators without data access (e.g. graphql_admin, view_metrics) skip it.
+  const { data: meta } = useMetadata(undefined, {
+    staleTime: 5 * 60000,
+    enabled: canAccessData,
+  });
+  const { data: inconsistentMetadata, isLoading: inconsistentLoading } =
+    useInconsistentMetadata(undefined, undefined, canAccessData);
 
   useEffect(() => {
-    refreshCatalogState();
+    if (canAccessData) {
+      refreshCatalogState();
+    }
 
     if (envVars.isMetadataAPIEnabled === false) {
       const errorTitle = 'Metadata APIs are not accessible to the console';
@@ -63,17 +71,27 @@ const Main = () => {
   // was truthy and it redirected unconditionally, then never re-evaluated. Guard
   // on the loading/defined state and depend on it so it reacts to the resolved
   // (or re-fetched) result. Access policy (admin/admin-collaborator) is preserved.
+  //
+  // `navigate` changes identity on every location change (non-data router), so
+  // read it from a ref: the redirect must only fire when the metadata
+  // consistency changes, not on every navigation, or the console is locked on
+  // the metadata status page.
+  const navigateRef = useRef(navigate);
+  useEffect(() => {
+    navigateRef.current = navigate;
+  });
+
   useEffect(() => {
     if (
       shouldRedirectToMetadataStatus({
-        hasDataAccess: hasDataAccess(privileges),
+        hasDataAccess: canAccessData,
         isLoading: inconsistentLoading,
         inconsistentMetadata,
       })
     ) {
-      navigate(METADATA_STATUS_PATH);
+      navigateRef.current(METADATA_STATUS_PATH);
     }
-  }, [inconsistentLoading, inconsistentMetadata, privileges, navigate]);
+  }, [inconsistentLoading, inconsistentMetadata, canAccessData]);
 
   const handleBodyClick = (e) => {
     const heartDropDownOpen = document.querySelectorAll(

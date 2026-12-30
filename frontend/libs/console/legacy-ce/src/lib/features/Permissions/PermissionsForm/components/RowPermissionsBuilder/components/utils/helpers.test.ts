@@ -1,5 +1,5 @@
 import { PermissionType } from '../types';
-import { updateKey } from './helpers';
+import { hasUnfinishedGroups, updateKey } from './helpers';
 
 describe('RowPermissionInput -> updateKey should', () => {
   test('create root value object', () => {
@@ -90,7 +90,7 @@ describe('RowPermissionInput -> updateKey should', () => {
     });
   });
 
-  test('strip object from array when removing permission', () => {
+  test('preserve an explicit empty sibling when removing a condition', () => {
     const stripArrayLevelEmptyValuesInput = {
       permissionsState: {
         operators: {
@@ -313,5 +313,75 @@ describe('RowPermissionInput -> updateKey should', () => {
       },
       permissions: { id: { _is_null: false } },
     });
+  });
+
+  test('strip the first object of an array when removing its permission', () => {
+    const result = updateKey({
+      permissionsState: {
+        operators: {},
+        permissions: { _and: [{ id: { _eq: '' } }, { name: { _eq: '' } }] },
+      },
+      newKey: '',
+      keyPath: ['_and', '0', 'id'],
+    });
+
+    expect(result.permissions).toEqual({ _and: [{ name: { _eq: '' } }] });
+  });
+
+  test('set a key starting with a digit as any other key', () => {
+    const result = updateKey({
+      permissionsState: { operators: {}, permissions: {} },
+      newKey: '2fa_enabled',
+      keyPath: [],
+      type: 'column',
+    });
+
+    expect(result.permissions).toEqual({ '2fa_enabled': { _eq: '' } });
+  });
+});
+
+describe.each(['_and', '_or'])('%s group drafts', (operator) => {
+  test('the first clause occupies index zero and deleting it leaves an unfinished group', () => {
+    const initial = { operators: {}, permissions: { name: { _eq: 'draft' } } };
+    const draft = updateKey({
+      permissionsState: initial,
+      keyPath: ['name'],
+      newKey: operator,
+    });
+    expect(draft.permissions).toEqual({ [operator]: [] });
+    expect(hasUnfinishedGroups(draft.permissions)).toBe(true);
+    expect(hasUnfinishedGroups({ [operator]: [] })).toBe(false);
+
+    const withClause = updateKey({
+      permissionsState: draft,
+      keyPath: [operator, '0'],
+      newKey: 'name',
+      type: 'column',
+    });
+    expect(withClause.permissions).toEqual({
+      [operator]: [{ name: { _eq: '' } }],
+    });
+    expect(hasUnfinishedGroups(withClause.permissions)).toBe(false);
+
+    const cleared = updateKey({
+      permissionsState: withClause,
+      keyPath: [operator, '0', 'name'],
+      newKey: '',
+    });
+    expect(cleared.permissions).toEqual({ [operator]: [] });
+    expect(hasUnfinishedGroups(cleared.permissions)).toBe(true);
+  });
+
+  test('preserves other keys in a clause when deleting only one', () => {
+    const permissionsState = {
+      operators: {},
+      permissions: { [operator]: [{ id: { _eq: 1 }, name: { _eq: 'draft' } }] },
+    };
+    const result = updateKey({
+      permissionsState,
+      keyPath: [operator, '0', 'name'],
+      newKey: '',
+    });
+    expect(result.permissions).toEqual({ [operator]: [{ id: { _eq: 1 } }] });
   });
 });

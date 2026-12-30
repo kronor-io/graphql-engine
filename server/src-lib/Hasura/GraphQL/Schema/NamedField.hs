@@ -7,7 +7,6 @@ module Hasura.GraphQL.Schema.NamedField
   )
 where
 
-import Hasura.GraphQL.Parser.Class (MonadParse)
 import Hasura.GraphQL.Parser.Internal.Parser qualified as IP
 import Hasura.GraphQL.Schema.Parser
   ( FieldParser,
@@ -25,28 +24,27 @@ import Language.GraphQL.Draft.Syntax qualified as G
 -- the table's root field and the array relationships to the table share. Its
 -- parts (arguments, selection set) are built once, and a field made from it
 -- with 'namedFieldParser' only adds the name and description.
-data NamedField n a = NamedField
+data NamedField a = NamedField
   { nfDefinition :: G.Name -> Maybe G.Description -> P.Definition P.FieldInfo,
-    nfParse :: G.Name -> G.Field G.NoFragments P.Variable -> n a
+    nfParse :: G.Name -> G.Field G.NoFragments P.Variable -> P.Parse a
   }
 
-instance (Functor n) => Functor (NamedField n) where
+instance Functor NamedField where
   fmap f NamedField {..} = NamedField nfDefinition \name field -> f <$> nfParse name field
 
 -- | The field with the given name and description.
-namedFieldParser :: G.Name -> Maybe G.Description -> NamedField n a -> FieldParser n a
+namedFieldParser :: G.Name -> Maybe G.Description -> NamedField a -> FieldParser a
 namedFieldParser name description NamedField {..} = IP.FieldParser (nfDefinition name description) (nfParse name)
 
 -- | The 'NamedField' of @'P.subselection' _ _ arguments body@, with the given
 -- origin ('P.setFieldParserOrigin'), that builds its result from the parsed
 -- arguments and selection set.
 subselectionNamedField ::
-  (MonadParse n) =>
   MetadataObjId ->
-  InputFieldsParser n a ->
-  Parser 'Output n b ->
+  InputFieldsParser a ->
+  Parser 'Output b ->
   (a -> b -> c) ->
-  NamedField n c
+  NamedField c
 subselectionNamedField origin arguments body build =
   NamedField
     { nfDefinition = \name description ->

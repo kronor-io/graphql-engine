@@ -26,7 +26,7 @@ const getMetadataTable = ({ table, trackedTables }: GetMetadataTableArgs) => {
   return currentTable;
 };
 
-export interface CreateDefaultValuesArgs {
+interface CreateDefaultValuesArgs {
   queryType: DataQueryType;
   roleName: string;
   table: unknown;
@@ -73,8 +73,8 @@ export const createDefaultValues = ({
     validateInput,
     aggregationEnabled: false,
     customRootFieldEnabled: false,
-    query_root_fields: [],
-    subscription_root_fields: [],
+    query_root_fields: null,
+    subscription_root_fields: null,
   };
 
   if (selectedTable) {

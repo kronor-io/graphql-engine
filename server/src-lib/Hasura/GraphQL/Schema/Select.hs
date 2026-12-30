@@ -46,7 +46,7 @@ import Data.Vector.Unboxed qualified as U
 import Hasura.Backends.Postgres.SQL.Types qualified as Postgres
 import Hasura.Base.Error
 import Hasura.Base.ErrorMessage (toErrorMessage)
-import Hasura.GraphQL.Parser.Class
+import Hasura.GraphQL.Parser.Monad
 import Hasura.GraphQL.Parser.Internal.Parser qualified as IP
 import Hasura.GraphQL.Parser.Names (HasName (..))
 import Hasura.GraphQL.Schema.Backend
@@ -113,11 +113,11 @@ import Language.GraphQL.Draft.Syntax qualified as G
 -- >   col2: col2_type
 -- > }: [table!]!
 defaultSelectTable ::
-  forall b r m n.
-  (MonadBuildSchema b r m n, BackendTableSelectSchema b) =>
+  forall b r m.
+  (MonadBuildSchema b r m, BackendTableSelectSchema b) =>
   -- | table info
   TableInfo b ->
-  SchemaT r m (Maybe (NamedField n (SelectExp b)))
+  SchemaT r m (Maybe (NamedField (SelectExp b)))
 defaultSelectTable tableInfo = runMaybeT do
   sourceInfo :: SourceInfo b <- asks getter
   let sourceName = _siName sourceInfo
@@ -162,8 +162,8 @@ defaultSelectTable tableInfo = runMaybeT do
 -- >   }
 -- > }: table_nameConnection!
 selectTableConnection ::
-  forall b r m n.
-  ( MonadBuildSchema b r m n,
+  forall b r m.
+  ( MonadBuildSchema b r m,
     BackendTableSelectSchema b,
     AggregationPredicatesSchema b
   ) =>
@@ -175,7 +175,7 @@ selectTableConnection ::
   Maybe G.Description ->
   -- | primary key columns
   PrimaryKeyColumns b ->
-  SchemaT r m (Maybe (FieldParser n (ConnectionSelectExp b)))
+  SchemaT r m (Maybe (FieldParser (ConnectionSelectExp b)))
 selectTableConnection tableInfo fieldName description pkeyColumns = runMaybeT do
   sourceInfo :: SourceInfo b <- asks getter
   let tableName = tableInfoName tableInfo
@@ -217,15 +217,15 @@ selectTableConnection tableInfo fieldName description pkeyColumns = runMaybeT do
 -- current permissions or if there are primary keys the user
 -- doesn't have select permissions for.
 selectTableByPk ::
-  forall b r m n.
-  (MonadBuildSchema b r m n, BackendTableSelectSchema b) =>
+  forall b r m.
+  (MonadBuildSchema b r m, BackendTableSelectSchema b) =>
   -- | table info
   TableInfo b ->
   -- | field display name
   G.Name ->
   -- | field description, if any
   Maybe G.Description ->
-  SchemaT r m (Maybe (FieldParser n (SelectExp b)))
+  SchemaT r m (Maybe (FieldParser (SelectExp b)))
 selectTableByPk tableInfo fieldName description = runMaybeT do
   sourceInfo :: SourceInfo b <- asks getter
   let sourceName = _siName sourceInfo
@@ -278,11 +278,11 @@ selectTableByPk tableInfo fieldName description = runMaybeT do
 -- Returns Nothing if there's nothing that can be selected with
 -- current permissions.
 defaultSelectTableAggregate ::
-  forall b r m n.
-  (MonadBuildSchema b r m n, BackendTableSelectSchema b) =>
+  forall b r m.
+  (MonadBuildSchema b r m, BackendTableSelectSchema b) =>
   -- | table info
   TableInfo b ->
-  SchemaT r m (Maybe (NamedField n (AggSelectExp b)))
+  SchemaT r m (Maybe (NamedField (AggSelectExp b)))
 defaultSelectTableAggregate tableInfo = runMaybeT $ do
   sourceInfo :: SourceInfo b <- asks getter
   let sourceName = _siName sourceInfo
@@ -340,10 +340,10 @@ defaultSelectTableAggregate tableInfo = runMaybeT $ do
 -- Returns 'Nothing' if the feature is disabled, the backend does not support group by
 -- or if no columns are selectable on the table
 groupBy ::
-  forall b r m n.
-  (MonadBuildSchema b r m n) =>
+  forall b r m.
+  (MonadBuildSchema b r m) =>
   TableInfo b ->
-  SchemaT r m (Maybe (FieldParser n (IR.TableAggregateFieldG b (IR.RemoteRelationshipField IR.UnpreparedValue) (IR.UnpreparedValue b))))
+  SchemaT r m (Maybe (FieldParser (IR.TableAggregateFieldG b (IR.RemoteRelationshipField IR.UnpreparedValue) (IR.UnpreparedValue b))))
 groupBy tableInfo = runMaybeT $ do
   xGroupBy <- guardGroupByFeatureSupported
   groupByInputFieldsParser <- groupByInputFields tableInfo
@@ -369,10 +369,10 @@ groupBy tableInfo = runMaybeT $ do
 --
 -- Fails in 'MaybeT' if there are no selectable columns on the table
 groupByInputFields ::
-  forall b r m n.
-  (MonadBuildSchema b r m n) =>
+  forall b r m.
+  (MonadBuildSchema b r m) =>
   TableInfo b ->
-  MaybeT (SchemaT r m) (InputFieldsParser n [IR.GroupKeyField b])
+  MaybeT (SchemaT r m) (InputFieldsParser [IR.GroupKeyField b])
 groupByInputFields tableInfo = do
   namingCase <- retrieve (_rscNamingConvention . _siCustomization @b)
   let keyFieldName = applyFieldNameCaseCust namingCase Name._keys
@@ -387,10 +387,10 @@ groupByInputFields tableInfo = do
 --
 -- Fails in 'MaybeT' if there are no selectable columns on the table
 groupByKeyField ::
-  forall b r m n.
-  (MonadBuildSchema b r m n) =>
+  forall b r m.
+  (MonadBuildSchema b r m) =>
   TableInfo b ->
-  MaybeT (SchemaT r m) (Parser 'Input n (IR.GroupKeyField b))
+  MaybeT (SchemaT r m) (Parser 'Input (IR.GroupKeyField b))
 groupByKeyField tableInfo = do
   customization <- retrieve (_siCustomization @b)
   let namingCase = _rscNamingConvention customization
@@ -417,10 +417,10 @@ groupByKeyField tableInfo = do
 --
 -- Fails in 'MaybeT' if there are no selectable columns on the table
 groupBySelectionSet ::
-  forall b r m n.
-  (MonadBuildSchema b r m n) =>
+  forall b r m.
+  (MonadBuildSchema b r m) =>
   TableInfo b ->
-  MaybeT (SchemaT r m) (Parser 'Output n (Fields (IR.GroupByField b (IR.RemoteRelationshipField IR.UnpreparedValue) (IR.UnpreparedValue b))))
+  MaybeT (SchemaT r m) (Parser 'Output (Fields (IR.GroupByField b (IR.RemoteRelationshipField IR.UnpreparedValue) (IR.UnpreparedValue b))))
 groupBySelectionSet tableInfo = do
   customization <- retrieve (_siCustomization @b)
   let namingCase = _rscNamingConvention customization
@@ -458,10 +458,10 @@ groupBySelectionSet tableInfo = do
 -- or cube type of grouping is used, which puts nulls into the group key columns when
 -- rolling up.
 groupByKeySelectionSet ::
-  forall b r m n.
-  (MonadBuildSchema b r m n) =>
+  forall b r m.
+  (MonadBuildSchema b r m) =>
   TableInfo b ->
-  SchemaT r m (Parser 'Output n (Fields (IR.GroupKeyField b)))
+  SchemaT r m (Parser 'Output (Fields (IR.GroupKeyField b)))
 groupByKeySelectionSet tableInfo = do
   customization <- retrieve (_siCustomization @b)
   let namingCase = _rscNamingConvention customization
@@ -552,15 +552,15 @@ cause errors on the client side, for the following reasons:
 -- >   remote_field: field_type
 -- > }
 defaultTableSelectionSet ::
-  forall b r m n.
+  forall b r m.
   ( AggregationPredicatesSchema b,
     BackendTableSelectSchema b,
     BackendNativeQuerySelectSchema b,
     Eq (AnnBoolExp b (IR.UnpreparedValue b)),
-    MonadBuildSchema b r m n
+    MonadBuildSchema b r m
   ) =>
   TableInfo b ->
-  SchemaT r m (Maybe (Parser 'Output n (AnnotatedFields b)))
+  SchemaT r m (Maybe (Parser 'Output (AnnotatedFields b)))
 defaultTableSelectionSet tableInfo = runMaybeT do
   sourceInfo :: SourceInfo b <- asks getter
   let sourceName = _siName sourceInfo
@@ -658,10 +658,10 @@ defaultTableSelectionSet tableInfo = runMaybeT do
 -- | The field of an object relationship, as data: its field parser, or its
 -- entry in its table's selection set, are made from it. See Note [Data-driven
 -- table selection sets].
-data ObjectRelationshipSelection b n = ObjectRelationshipSelection
+data ObjectRelationshipSelection b = ObjectRelationshipSelection
   { orsFieldName :: G.Name,
     orsNullability :: Nullable,
-    orsTarget :: Parser 'Output n (AnnotatedFields b),
+    orsTarget :: Parser 'Output (AnnotatedFields b),
     orsRelationship :: RelInfo b,
     orsTargetTable :: TableName b,
     -- | the target's select permission filter, deduplicated
@@ -670,22 +670,22 @@ data ObjectRelationshipSelection b n = ObjectRelationshipSelection
 
 -- | The fields of a relationship of a table selection set, as data. See Note
 -- [Data-driven table selection sets].
-data RelationshipSelection b n
-  = RSObject (ObjectRelationshipSelection b n)
-  | RSArray (ArrayRelationshipSelection b n)
+data RelationshipSelection b
+  = RSObject (ObjectRelationshipSelection b)
+  | RSArray (ArrayRelationshipSelection b)
 
 -- | The fields of an array relationship: the relationship itself and its
 -- aggregate, made from the target table's select fields.
-data ArrayRelationshipSelection b n = ArrayRelationshipSelection
+data ArrayRelationshipSelection b = ArrayRelationshipSelection
   { arsFieldName :: G.Name,
-    arsSelect :: NamedField n (SelectExp b),
-    arsAggregate :: Maybe (G.Name, NamedField n (AggSelectExp b)),
+    arsSelect :: NamedField (SelectExp b),
+    arsAggregate :: Maybe (G.Name, NamedField (AggSelectExp b)),
     arsRelationship :: RelInfo b,
     -- | whether the target's permission filter is dropped
     arsDropFilter :: Bool
   }
 
-relationshipDefinitions :: (Applicative n) => RelationshipSelection b n -> [P.Definition P.FieldInfo]
+relationshipDefinitions :: RelationshipSelection b -> [P.Definition P.FieldInfo]
 relationshipDefinitions = \case
   RSObject selection -> [objectRelationshipDefinition selection]
   RSArray ArrayRelationshipSelection {..} ->
@@ -693,10 +693,10 @@ relationshipDefinitions = \case
       : [nfDefinition aggregate name aggregateRelationshipDescription | (name, aggregate) <- maybeToList arsAggregate]
 
 relationshipLookup ::
-  (Backend b, MonadParse n) =>
+  (Backend b) =>
   G.Name ->
-  RelationshipSelection b n ->
-  Maybe (G.Field G.NoFragments P.Variable -> n (AnnotatedField b))
+  RelationshipSelection b ->
+  Maybe (G.Field G.NoFragments P.Variable -> P.Parse (AnnotatedField b))
 relationshipLookup name = \case
   RSObject selection
     | orsFieldName selection == name -> Just $ objectRelationshipParse selection
@@ -714,7 +714,7 @@ relationshipLookup name = \case
   where
     relationSelect relationship = IR.AnnRelationSelectG (riName relationship) (unRelMapping $ riMapping relationship) Nullable
 
-relationshipFieldParsers :: (Backend b, MonadParse n) => RelationshipSelection b n -> [FieldParser n (AnnotatedField b)]
+relationshipFieldParsers :: (Backend b) => RelationshipSelection b -> [FieldParser (AnnotatedField b)]
 relationshipFieldParsers selection =
   [ IP.FieldParser definition parse
   | definition <- relationshipDefinitions selection,
@@ -725,7 +725,7 @@ arrayRelationshipDescription, aggregateRelationshipDescription :: Maybe G.Descri
 arrayRelationshipDescription = Just $ G.Description "An array relationship"
 aggregateRelationshipDescription = Just $ G.Description "An aggregate relationship"
 
-objectRelationshipDefinition :: (Applicative n) => ObjectRelationshipSelection b n -> P.Definition P.FieldInfo
+objectRelationshipDefinition :: ObjectRelationshipSelection b -> P.Definition P.FieldInfo
 objectRelationshipDefinition ObjectRelationshipSelection {..} =
   case orsNullability of
     Nullable -> definition
@@ -737,10 +737,10 @@ objectRelationshipDefinition ObjectRelationshipSelection {..} =
     definition = IP.subselectionDefinition orsFieldName (Just $ G.Description "An object relationship") (pure ()) orsTarget
 
 objectRelationshipParse ::
-  (Backend b, MonadParse n) =>
-  ObjectRelationshipSelection b n ->
+  (Backend b) =>
+  ObjectRelationshipSelection b ->
   G.Field G.NoFragments P.Variable ->
-  n (AnnotatedField b)
+  P.Parse (AnnotatedField b)
 objectRelationshipParse ObjectRelationshipSelection {..} field = do
   (_, _, (), fields) <- IP.rawSubselectionParse mempty orsFieldName (pure ()) orsTarget field
   pure
@@ -749,9 +749,9 @@ objectRelationshipParse ObjectRelationshipSelection {..} field = do
     $ IR.AnnObjectSelectG fields (IR.FromTable orsTargetTable) orsFilter
 
 objectRelationshipFieldParser ::
-  (Backend b, MonadParse n) =>
-  ObjectRelationshipSelection b n ->
-  FieldParser n (AnnotatedField b)
+  (Backend b) =>
+  ObjectRelationshipSelection b ->
+  FieldParser (AnnotatedField b)
 objectRelationshipFieldParser selection =
   IP.FieldParser (objectRelationshipDefinition selection) (objectRelationshipParse selection)
 
@@ -780,16 +780,16 @@ with a field parser per field.
 
 -- | What parsing a field of a table selection set needs beyond its
 -- 'FieldInfo'. See Note [Data-driven table selection sets].
-data SelectionEntry b n
+data SelectionEntry b
   = -- | a scalar column: its arguments, their names and the parser of its
     -- result type, which the columns of the same type and nullability share
     ColumnSelection
-      (InputFieldsParser n (Maybe (ScalarSelectionArguments b)))
+      (InputFieldsParser (Maybe (ScalarSelectionArguments b)))
       (HashSet G.Name)
-      (Parser 'Both n (IR.ValueWithOrigin (ColumnValue b)))
+      (Parser 'Both (IR.ValueWithOrigin (ColumnValue b)))
   | -- | any other field: its object relationship fields, as data, or its
     -- field parsers
-    OtherSelections [Either (RelationshipSelection b n) (FieldParser n (AnnotatedField b))]
+    OtherSelections [Either (RelationshipSelection b) (FieldParser (AnnotatedField b))]
 
 -- | Whether the field of a column is nullable in a role's schema: see
 -- 'fieldSelection'.
@@ -804,9 +804,8 @@ columnSelectionRedaction selectPermissions columnInfo =
 -- | The definitions of the fields of a table selection set, in order: only
 -- needed for introspection.
 tableSelectionDefinitions ::
-  (Applicative n) =>
   FieldInfoMap (FieldInfo b) ->
-  TableFieldEntries (SelectionEntry b n) ->
+  TableFieldEntries (SelectionEntry b) ->
   [P.Definition P.FieldInfo]
 tableSelectionDefinitions fieldInfoMap (codes, entries) =
   HashMap.foldr
@@ -827,13 +826,13 @@ tableSelectionDefinitions fieldInfoMap (codes, entries) =
 -- | The parser of the field of a table selection set with the given name, if
 -- the table has one.
 lookupTableSelection ::
-  forall b n.
-  (Backend b, MonadParse n) =>
+  forall b.
+  (Backend b) =>
   SelPermInfo b ->
   FieldInfoMap (FieldInfo b) ->
-  TableFieldEntries (SelectionEntry b n) ->
+  TableFieldEntries (SelectionEntry b) ->
   G.Name ->
-  Maybe (G.Field G.NoFragments P.Variable -> n (AnnotatedField b))
+  Maybe (G.Field G.NoFragments P.Variable -> P.Parse (AnnotatedField b))
 lookupTableSelection selectPermissions fieldInfoMap (codes, entries) name =
   HashMap.foldr
     ( \fieldInfo continue !i ->
@@ -859,14 +858,14 @@ lookupTableSelection selectPermissions fieldInfoMap (codes, entries) name =
 -- Just a @'nonNullableObjectList' wrapper over @'tableSelectionSet'.
 -- > table_name: [table!]!
 tableSelectionList ::
-  (MonadBuildSchema b r m n, BackendTableSelectSchema b) =>
+  (MonadBuildSchema b r m, BackendTableSelectSchema b) =>
   TableInfo b ->
-  SchemaT r m (Maybe (Parser 'Output n (AnnotatedFields b)))
+  SchemaT r m (Maybe (Parser 'Output (AnnotatedFields b)))
 tableSelectionList tableInfo =
   fmap nonNullableObjectList <$> tableSelectionSet tableInfo
 
 -- | Converts an output type parser from object_type to [object_type!]!
-nonNullableObjectList :: Parser 'Output m a -> Parser 'Output m a
+nonNullableObjectList :: Parser 'Output a -> Parser 'Output a
 nonNullableObjectList =
   P.nonNullableParser . P.multiple . P.nonNullableParser
 
@@ -889,10 +888,10 @@ nonNullableObjectList =
 -- >   node: table!
 -- > }
 tableConnectionSelectionSet ::
-  forall b r m n.
-  (MonadBuildSchema b r m n, BackendTableSelectSchema b) =>
+  forall b r m.
+  (MonadBuildSchema b r m, BackendTableSelectSchema b) =>
   TableInfo b ->
-  SchemaT r m (Maybe (Parser 'Output n (ConnectionFields b)))
+  SchemaT r m (Maybe (Parser 'Output (ConnectionFields b)))
 tableConnectionSelectionSet tableInfo = runMaybeT do
   sourceInfo :: SourceInfo b <- asks getter
   let sourceName = _siName sourceInfo
@@ -925,7 +924,7 @@ tableConnectionSelectionSet tableInfo = runMaybeT do
       $ P.selectionSet connectionTypeName (Just connectionDescription) [pageInfo, edges]
       <&> parsedSelectionsToFields IR.ConnectionTypename
   where
-    pageInfoSelectionSet :: Parser 'Output n IR.PageInfoFields
+    pageInfoSelectionSet :: Parser 'Output IR.PageInfoFields
     pageInfoSelectionSet =
       let startCursorField =
             P.selection_
@@ -964,7 +963,7 @@ tableConnectionSelectionSet tableInfo = runMaybeT do
     tableEdgesSelectionSet ::
       (G.Name -> G.Name) ->
       G.Name ->
-      SchemaT r m (Maybe (Parser 'Output n (EdgeFields b)))
+      SchemaT r m (Maybe (Parser 'Output (EdgeFields b)))
     tableEdgesSelectionSet mkTypename tableGQLName = runMaybeT do
       edgeNodeParser <- MaybeT $ fmap P.nonNullableParser <$> tableSelectionSet tableInfo
       let edgesType = mkTypename $ tableGQLName <> Name._Edge
@@ -998,10 +997,10 @@ tableConnectionSelectionSet tableInfo = runMaybeT do
 -- > order_by: [table_order_by!]
 -- > where: table_bool_exp
 defaultTableArgs ::
-  forall b r m n.
-  (MonadBuildSchema b r m n, AggregationPredicatesSchema b) =>
+  forall b r m.
+  (MonadBuildSchema b r m, AggregationPredicatesSchema b) =>
   TableInfo b ->
-  SchemaT r m (InputFieldsParser n (SelectArgs b))
+  SchemaT r m (InputFieldsParser (SelectArgs b))
 defaultTableArgs tableInfo = do
   sourceInfo :: SourceInfo b <- asks getter
   -- The arguments of every field that selects from the table (its root fields,
@@ -1015,12 +1014,12 @@ defaultTableArgs tableInfo = do
 -- | Argument to filter rows returned from table selection
 -- > where: table_bool_exp
 tableWhereArg ::
-  forall b r m n.
+  forall b r m.
   ( AggregationPredicatesSchema b,
-    MonadBuildSchema b r m n
+    MonadBuildSchema b r m
   ) =>
   TableInfo b ->
-  SchemaT r m (InputFieldsParser n (Maybe (IR.AnnBoolExp b (IR.UnpreparedValue b))))
+  SchemaT r m (InputFieldsParser (Maybe (IR.AnnBoolExp b (IR.UnpreparedValue b))))
 tableWhereArg tableInfo = do
   boolExpParser <- tableBoolExp tableInfo
   pure
@@ -1034,10 +1033,10 @@ tableWhereArg tableInfo = do
 -- | Argument to sort rows returned from table selection
 -- > order_by: [table_order_by!]
 tableOrderByArg ::
-  forall b r m n.
-  (MonadBuildSchema b r m n) =>
+  forall b r m.
+  (MonadBuildSchema b r m) =>
   TableInfo b ->
-  SchemaT r m (InputFieldsParser n (Maybe (NonEmpty (IR.AnnotatedOrderByItemG b (IR.UnpreparedValue b)))))
+  SchemaT r m (InputFieldsParser (Maybe (NonEmpty (IR.AnnotatedOrderByItemG b (IR.UnpreparedValue b)))))
 tableOrderByArg tableInfo = do
   tCase <- retrieve $ _rscNamingConvention . _siCustomization @b
   orderByParser <- tableOrderByExp tableInfo
@@ -1054,10 +1053,10 @@ tableOrderByArg tableInfo = do
 -- | Argument to distinct select on columns returned from table selection
 -- > distinct_on: [table_select_column!]
 tableDistinctArg ::
-  forall b r m n.
-  (MonadBuildSchema b r m n) =>
+  forall b r m.
+  (MonadBuildSchema b r m) =>
   TableInfo b ->
-  SchemaT r m (InputFieldsParser n (Maybe (NonEmpty (IR.AnnDistinctColumn b (IR.UnpreparedValue b)))))
+  SchemaT r m (InputFieldsParser (Maybe (NonEmpty (IR.AnnDistinctColumn b (IR.UnpreparedValue b)))))
 tableDistinctArg tableInfo = do
   tCase <- retrieve $ _rscNamingConvention . _siCustomization @b
   columnsEnum <- fmap (fmap (uncurry IR.AnnDistinctColumn)) <$> tableSelectColumnsEnum tableInfo
@@ -1075,9 +1074,7 @@ tableDistinctArg tableInfo = do
 -- | Argument to limit rows returned from table selection
 -- > limit: NonNegativeInt
 tableLimitArg ::
-  forall n.
-  (P.IsParse n) =>
-  InputFieldsParser n (Maybe Int)
+  InputFieldsParser (Maybe Int)
 tableLimitArg =
   fmap (fmap fromIntegral . join)
     $ P.fieldOptional limitName limitDesc
@@ -1089,9 +1086,7 @@ tableLimitArg =
 -- | Argument to skip some rows, in conjunction with order_by
 -- > offset: BigInt
 tableOffsetArg ::
-  forall n.
-  (P.IsParse n) =>
-  InputFieldsParser n (Maybe Int64)
+  InputFieldsParser (Maybe Int64)
 tableOffsetArg =
   fmap join
     $ P.fieldOptional offsetName offsetDesc
@@ -1110,8 +1105,8 @@ tableOffsetArg =
 -- > before: String
 -- > after: String
 tableConnectionArgs ::
-  forall b r m n.
-  (MonadBuildSchema b r m n, AggregationPredicatesSchema b) =>
+  forall b r m.
+  (MonadBuildSchema b r m, AggregationPredicatesSchema b) =>
   PrimaryKeyColumns b ->
   TableInfo b ->
   SelPermInfo b ->
@@ -1119,7 +1114,6 @@ tableConnectionArgs ::
     r
     m
     ( InputFieldsParser
-        n
         ( SelectArgs b,
           Maybe (NonEmpty (IR.ConnectionSplit b (IR.UnpreparedValue b))),
           Maybe IR.ConnectionSlice
@@ -1182,7 +1176,7 @@ tableConnectionArgs pkeyColumns tableInfo selectPermissions = do
       Maybe (NonEmpty (IR.AnnotatedOrderByItemG b (IR.UnpreparedValue b))) ->
       IR.ConnectionSplitKind ->
       BL.ByteString ->
-      n (NonEmpty (IR.ConnectionSplit b (IR.UnpreparedValue b)))
+      P.Parse (NonEmpty (IR.ConnectionSplit b (IR.UnpreparedValue b)))
     parseConnectionSplit scalarTypeParsingContext maybeOrderBys splitKind cursorSplit = do
       cursorValue <- J.eitherDecode cursorSplit `onLeft` const throwInvalidCursor
       case maybeOrderBys of
@@ -1267,10 +1261,10 @@ tableConnectionArgs pkeyColumns tableInfo selectPermissions = do
 -- >   min: table_min_fields
 -- > }
 tableAggregationFields ::
-  forall b r m n.
-  (MonadBuildSchema b r m n) =>
+  forall b r m.
+  (MonadBuildSchema b r m) =>
   TableInfo b ->
-  SchemaT r m (Parser 'Output n (IR.AggregateFields b (IR.UnpreparedValue b)))
+  SchemaT r m (Parser 'Output (IR.AggregateFields b (IR.UnpreparedValue b)))
 tableAggregationFields tableInfo = do
   sourceInfo :: SourceInfo b <- asks getter
   let sourceName = _siName sourceInfo
@@ -1353,7 +1347,7 @@ tableAggregationFields tableInfo = do
             )
             (HashMap.unionWith (++) nonCountFieldsMap nonCountComputedFieldsMap)
 
-        aggregateFields :: [FieldParser n (IR.AggregateField b (IR.UnpreparedValue b))]
+        aggregateFields :: [FieldParser (IR.AggregateField b (IR.UnpreparedValue b))]
         aggregateFields = count : HashMap.elems nonCountFields
     pure
       $ P.selectionSet selectName (Just description) aggregateFields
@@ -1371,13 +1365,13 @@ tableAggregationFields tableInfo = do
           )
         & nonEmpty
 
-    mkColumnAggComputedFields :: TableName b -> [ComputedFieldInfo b] -> SchemaT r m [AggregateColumnField b n]
+    mkColumnAggComputedFields :: TableName b -> [ComputedFieldInfo b] -> SchemaT r m [AggregateColumnField b]
     mkColumnAggComputedFields tableName computedFieldInfos =
       traverse (mkColumnAggComputedField tableName) computedFieldInfos <&> map AggregateOtherField . catMaybes
 
-    mkColumnAggComputedField :: TableName b -> ComputedFieldInfo b -> SchemaT r m (Maybe (FieldParser n (IR.SelectionField b (IR.UnpreparedValue b))))
+    mkColumnAggComputedField :: TableName b -> ComputedFieldInfo b -> SchemaT r m (Maybe (FieldParser (IR.SelectionField b (IR.UnpreparedValue b))))
     mkColumnAggComputedField tableName computedFieldInfo = do
-      let annotatedFieldToSelectionField :: AnnotatedField b -> n (IR.SelectionField b (IR.UnpreparedValue b))
+      let annotatedFieldToSelectionField :: AnnotatedField b -> P.Parse (IR.SelectionField b (IR.UnpreparedValue b))
           annotatedFieldToSelectionField = \case
             IR.AFComputedField _ computedFieldName (IR.CFSScalar computedFieldScalarSelect) ->
               pure $ IR.SFComputedField computedFieldName computedFieldScalarSelect
@@ -1388,28 +1382,28 @@ tableAggregationFields tableInfo = do
           (Just fieldParser) -> (pure . Just) (fieldParser `P.bindField` annotatedFieldToSelectionField)
           Nothing -> pure Nothing
 
-    mkNumericAggFields :: GQLNameIdentifier -> [(ColumnInfo b, AnnRedactionExpUnpreparedValue b)] -> SchemaT r m [AggregateColumnField b n]
+    mkNumericAggFields :: GQLNameIdentifier -> [(ColumnInfo b, AnnRedactionExpUnpreparedValue b)] -> SchemaT r m [AggregateColumnField b]
     mkNumericAggFields name
       | (C.toSnakeG name) == Name._sum = traverse mkColumnAggField
       | otherwise = pure . map \(columnInfo, redactionExp) -> AggregateColumn columnInfo redactionExp floatType
 
     -- the result type of the numeric aggregate operators other than sum
     floatType :: P.Type 'Both
-    floatType = P.pType (P.nullable P.float :: Parser 'Both n (Maybe Double))
+    floatType = P.pType (P.nullable P.float :: Parser 'Both (Maybe Double))
 
-    mkColumnAggField :: (ColumnInfo b, AnnRedactionExpUnpreparedValue b) -> SchemaT r m (AggregateColumnField b n)
+    mkColumnAggField :: (ColumnInfo b, AnnRedactionExpUnpreparedValue b) -> SchemaT r m (AggregateColumnField b)
     mkColumnAggField columnAndRedactionExp@(columnInfo, _redactionExp) =
       mkColumnAggField' columnAndRedactionExp (ciType columnInfo)
 
-    mkColumnAggField' :: (ColumnInfo b, AnnRedactionExpUnpreparedValue b) -> ColumnType b -> SchemaT r m (AggregateColumnField b n)
+    mkColumnAggField' :: (ColumnInfo b, AnnRedactionExpUnpreparedValue b) -> ColumnType b -> SchemaT r m (AggregateColumnField b)
     mkColumnAggField' (columnInfo, redactionExp) resultType =
       AggregateColumn columnInfo redactionExp . P.pType <$> columnParser resultType (G.Nullability True)
 
-    mkNullableScalarTypeAggField :: (ColumnInfo b, AnnRedactionExpUnpreparedValue b) -> ScalarType b -> SchemaT r m (AggregateColumnField b n)
+    mkNullableScalarTypeAggField :: (ColumnInfo b, AnnRedactionExpUnpreparedValue b) -> ScalarType b -> SchemaT r m (AggregateColumnField b)
     mkNullableScalarTypeAggField columnInfo resultType =
       mkColumnAggField' columnInfo (ColumnScalar resultType)
 
-    countField :: SchemaT r m (FieldParser n (IR.AggregateField b (IR.UnpreparedValue b)))
+    countField :: SchemaT r m (FieldParser (IR.AggregateField b (IR.UnpreparedValue b)))
     countField = do
       columnsEnum <- tableSelectColumnsEnum tableInfo
       let distinctName = Name._distinct
@@ -1430,8 +1424,8 @@ tableAggregationFields tableInfo = do
       GQLNameIdentifier ->
       NamingCase ->
       GQLNameIdentifier ->
-      [AggregateColumnField b n] ->
-      FieldParser n (IR.AggregateField b (IR.UnpreparedValue b))
+      [AggregateColumnField b] ->
+      FieldParser (IR.AggregateField b (IR.UnpreparedValue b))
     parseAggOperator makeTypename operator tCase tableGQLName columns =
       let opFieldName = applyFieldNameCaseIdentifier tCase operator
           opText = G.unName opFieldName
@@ -1448,19 +1442,19 @@ tableAggregationFields tableInfo = do
 -- type for it, or any other field. A column field parses the same way for every
 -- column, so it is data rather than a field parser; see Note [Data-driven table
 -- selection sets].
-data AggregateColumnField b n
+data AggregateColumnField b
   = AggregateColumn (ColumnInfo b) (AnnRedactionExpUnpreparedValue b) (P.Type 'Both)
-  | AggregateOtherField (FieldParser n (IR.SelectionField b (IR.UnpreparedValue b)))
+  | AggregateOtherField (FieldParser (IR.SelectionField b (IR.UnpreparedValue b)))
 
 -- | The selection set of an aggregate operator, the way 'P.selectionSet' with a
 -- field parser per field would parse it.
 aggregateColumnsSelectionSet ::
-  forall b n.
-  (Backend b, MonadParse n) =>
+  forall b.
+  (Backend b) =>
   G.Name ->
   Maybe G.Description ->
-  [AggregateColumnField b n] ->
-  Parser 'Output n (InsOrdHashMap.InsOrdHashMap G.Name (IP.ParsedSelection (IR.SelectionField b (IR.UnpreparedValue b))))
+  [AggregateColumnField b] ->
+  Parser 'Output (InsOrdHashMap.InsOrdHashMap G.Name (IP.ParsedSelection (IR.SelectionField b (IR.UnpreparedValue b))))
 aggregateColumnsSelectionSet name description fields =
   IP.selectionSetObjectWith name description (map definition fields) lookupField []
   where
@@ -1480,13 +1474,13 @@ aggregateColumnsSelectionSet name description fields =
 
 -- | shared implementation between tables and logical models
 defaultArgsParser ::
-  forall b r m n.
-  ( MonadBuildSchema b r m n
+  forall b r m.
+  ( MonadBuildSchema b r m
   ) =>
-  InputFieldsParser n (Maybe (AnnBoolExp b (IR.UnpreparedValue b))) ->
-  InputFieldsParser n (Maybe (NonEmpty (IR.AnnotatedOrderByItemG b (IR.UnpreparedValue b)))) ->
-  InputFieldsParser n (Maybe (NonEmpty (IR.AnnDistinctColumn b (IR.UnpreparedValue b)))) ->
-  SchemaT r m (InputFieldsParser n (SelectArgs b))
+  InputFieldsParser (Maybe (AnnBoolExp b (IR.UnpreparedValue b))) ->
+  InputFieldsParser (Maybe (NonEmpty (IR.AnnotatedOrderByItemG b (IR.UnpreparedValue b)))) ->
+  InputFieldsParser (Maybe (NonEmpty (IR.AnnDistinctColumn b (IR.UnpreparedValue b)))) ->
+  SchemaT r m (InputFieldsParser (SelectArgs b))
 defaultArgsParser whereParser orderByParser distinctParser = do
   let result = do
         whereArg <- whereParser
@@ -1529,24 +1523,26 @@ defaultArgsParser whereParser orderByParser distinctParser = do
 --
 -- > field_name(arg_name: arg_type, ...): field_type
 fieldSelection ::
-  forall b r m n.
+  forall b r m.
   ( AggregationPredicatesSchema b,
     BackendTableSelectSchema b,
     BackendNativeQuerySelectSchema b,
     Eq (AnnBoolExp b (IR.UnpreparedValue b)),
-    MonadBuildSchema b r m n
+    MonadBuildSchema b r m
   ) =>
   LogicalModelCache b ->
   TableName b ->
   TableInfo b ->
   FieldInfo b ->
-  SchemaT r m [FieldParser n (AnnotatedField b)]
+  SchemaT r m [FieldParser (AnnotatedField b)]
 fieldSelection logicalModelCache table tableInfo = \case
   FIColumn (SCIScalarColumn columnInfo) ->
     maybeToList <$> runMaybeT do
       roleName <- retrieve scRole
       schemaKind <- retrieve scSchemaKind
-      let fieldName = ciName columnInfo
+      -- Strict lets here and below: these are captured by the field parser,
+      -- and as thunks would cost a heap object per column per role.
+      let !fieldName = ciName columnInfo
       -- If the field name is 'id' and we're building a schema for the Relay
       -- API, Node's id field will take precedence; consequently we simply
       -- ignore the original.
@@ -1554,7 +1550,7 @@ fieldSelection logicalModelCache table tableInfo = \case
       let columnName = ciColumn columnInfo
       selectPermissions <- hoistMaybe $ tableSelectPermissions roleName tableInfo
       guard $ columnName `HashMap.member` spiCols selectPermissions
-      let redactionExp = fromMaybe NoRedaction $ getRedactionExprForColumn selectPermissions columnName
+      let !redactionExp = fromMaybe NoRedaction $ getRedactionExprForColumn selectPermissions columnName
           pathArg = scalarSelectionArgumentsParser $ ciType columnInfo
           -- In an inherited role, when a column is part of all the select
           -- permissions which make up the inherited role then the nullability
@@ -1604,7 +1600,7 @@ fieldSelection logicalModelCache table tableInfo = \case
         let lhsFields = _rfiLHS remoteFieldInfo
         pure $ map (fmap (IR.AFRemote . IR.RemoteRelationshipSelect lhsFields)) relationshipFields
   where
-    nestedObjectFieldParser :: NestedObjectInfo b -> SchemaT r m (FieldParser n (AnnotatedNestedObjectSelect b))
+    nestedObjectFieldParser :: NestedObjectInfo b -> SchemaT r m (FieldParser (AnnotatedNestedObjectSelect b))
     nestedObjectFieldParser NestedObjectInfo {..} = do
       case HashMap.lookup _noiType logicalModelCache of
         Just objectType -> do
@@ -1612,26 +1608,26 @@ fieldSelection logicalModelCache table tableInfo = \case
           pure $ P.subselection_ _noiName _noiDescription parser
         _ -> throw500 $ "fieldSelection: object type " <> _noiType <<> " not found"
 
-outputParserModifier :: Bool -> IP.Parser origin 'Output m a -> IP.Parser origin 'Output m a
+outputParserModifier :: Bool -> IP.Parser origin 'Output a -> IP.Parser origin 'Output a
 outputParserModifier True = P.nullableParser
 outputParserModifier False = P.nonNullableParser
 
-nestedArrayFieldParser :: forall origin m b r v. (Functor m) => XNestedObjects b -> Bool -> IP.FieldParser origin m (IR.AnnFieldG b r v) -> IP.FieldParser origin m (IR.AnnFieldG b r v)
+nestedArrayFieldParser :: forall origin b r v. XNestedObjects b -> Bool -> IP.FieldParser origin (IR.AnnFieldG b r v) -> IP.FieldParser origin (IR.AnnFieldG b r v)
 nestedArrayFieldParser supportsNestedArrays isNullable =
   wrapNullable isNullable . IP.multipleField . fmap (IR.AFNestedArray @b supportsNestedArrays . IR.ANASSimple)
 
-wrapNullable :: Bool -> IP.FieldParser origin m a -> IP.FieldParser origin m a
+wrapNullable :: Bool -> IP.FieldParser origin a -> IP.FieldParser origin a
 wrapNullable isNullable = if isNullable then IP.nullableField else IP.nonNullableField
 
 nestedObjectParser ::
-  forall b r m n.
-  (MonadBuildSchema b r m n) =>
+  forall b r m.
+  (MonadBuildSchema b r m) =>
   XNestedObjects b ->
   LogicalModelCache b ->
   LogicalModelInfo b ->
   Column b ->
   Bool ->
-  SchemaT r m (P.Parser 'Output n (AnnotatedNestedObjectSelect b))
+  SchemaT r m (P.Parser 'Output (AnnotatedNestedObjectSelect b))
 nestedObjectParser supportsNestedObjects objectTypes LogicalModelInfo {..} column isNullable = do
   allFieldParsers <- for (toList $ _lmiFields) outputFieldParser
   let LogicalModelName gqlName = _lmiName
@@ -1642,7 +1638,7 @@ nestedObjectParser supportsNestedObjects objectTypes LogicalModelInfo {..} colum
   where
     outputFieldParser ::
       LogicalModelField b ->
-      SchemaT r m (IP.FieldParser MetadataObjId n (IR.AnnFieldG b (IR.RemoteRelationshipField IR.UnpreparedValue) (IR.UnpreparedValue b)))
+      SchemaT r m (IP.FieldParser MetadataObjId (IR.AnnFieldG b (IR.RemoteRelationshipField IR.UnpreparedValue) (IR.UnpreparedValue b)))
     outputFieldParser LogicalModelField {..} =
       P.memoizeOn 'nestedObjectParser (_lmiName, lmfName) do
         name <- textToName $ toTxt lmfName
@@ -1752,16 +1748,16 @@ join) satisfies `p(T)`.
 
 -- | Field parsers for a table relationship
 relationshipField ::
-  forall b r m n.
+  forall b r m.
   ( AggregationPredicatesSchema b,
     BackendTableSelectSchema b,
     BackendNativeQuerySelectSchema b,
     Eq (AnnBoolExp b (IR.UnpreparedValue b)),
-    MonadBuildSchema b r m n
+    MonadBuildSchema b r m
   ) =>
   TableName b ->
   RelInfo b ->
-  SchemaT r m (Maybe [Either (RelationshipSelection b n) (FieldParser n (AnnotatedField b))])
+  SchemaT r m (Maybe [Either (RelationshipSelection b) (FieldParser (AnnotatedField b))])
 relationshipField table ri@RelInfo {riTarget = RelTargetTable otherTableName} = runMaybeT do
   tCase <- retrieve $ _rscNamingConvention . _siCustomization @b
   roleName <- retrieve scRole
