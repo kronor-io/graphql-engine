@@ -12,9 +12,11 @@ where
 
 import Control.Lens hiding (from, index, op, (.=))
 import Control.Monad.Validate qualified as MV
+import Data.HashMap.Strict qualified as HashMap
 import Data.Sequence qualified as Seq
 import Data.Text qualified as T
 import Data.Text.Extended
+import Hasura.Authentication.Role (RoleName)
 import Hasura.Backends.Postgres.SQL.Types hiding (FunctionName)
 import Hasura.Backends.Postgres.Types.Function
 import Hasura.Base.Error
@@ -23,12 +25,15 @@ import Hasura.Function.Common (getFunctionAggregateGQLName, getFunctionArgsGQLNa
 import Hasura.Prelude
 import Hasura.RQL.Types.Backend
 import Hasura.RQL.Types.BackendType
+import Hasura.RQL.Types.Column (ColumnType (ColumnScalar))
 import Hasura.RQL.Types.Common
+import Hasura.RQL.Types.Metadata.Backend (BackendMetadata (parseCollectableType))
 import Hasura.RQL.Types.NamingCase
 import Hasura.RQL.Types.SchemaCache
 import Hasura.RQL.Types.SchemaCacheTypes
 import Hasura.RQL.Types.SourceCustomization (applyFieldNameCaseCust)
 import Hasura.SQL.AnyBackend qualified as AB
+import Hasura.SQL.Types (CollectableType (CollectableTypeScalar))
 import Hasura.Server.Utils
 import Language.GraphQL.Draft.Syntax qualified as G
 
@@ -62,12 +67,12 @@ data FunctionIntegrityError
 
 buildFunctionInfo ::
   forall pgKind m.
-  (Backend ('Postgres pgKind), QErrM m) =>
+  (BackendMetadata ('Postgres pgKind), QErrM m) =>
   SourceName ->
   QualifiedFunction ->
   SystemDefined ->
   FunctionConfig ('Postgres pgKind) ->
-  FunctionPermissionsMap ->
+  HashMap RoleName FunctionPermissionInfo ->
   RawFunctionInfo ('Postgres pgKind) ->
   Maybe Text ->
   NamingCase ->
@@ -123,6 +128,8 @@ buildFunctionInfo source qf systemDefined fc@FunctionConfig {..} permissions raw
 
       inputArguments <- makeInputArguments
 
+      resolvedPermissions <- traverse resolvePermission permissions
+
       funcGivenName <- functionGraphQLName @('Postgres pgKind) qf `onLeft` throwError
 
       let retTable = typeToTable returnType
@@ -141,7 +148,7 @@ buildFunctionInfo source qf systemDefined fc@FunctionConfig {..} permissions raw
               inputArguments
               retTable
               (getPGDescription <$> descM)
-              permissions
+              resolvedPermissions
               retJsonAggSelect
               comment
 
@@ -179,6 +186,25 @@ buildFunctionInfo source qf systemDefined fc@FunctionConfig {..} permissions raw
                     then pure $ IASessionVariables sessionArgName
                     else MV.refute $ pure $ FunctionSessionArgumentNotJSON sessionArgName
                 else pure $ IAUserProvided arg
+
+    -- See Note [Function argument presets]
+    resolvePermission FunctionPermissionInfo {..} =
+      modifyErr (("in permission for role " <> _fpmRole <<> ": ") <>)
+        $ FAAllowed
+        <$> HashMap.traverseWithKey resolvePreset _fpmSet
+
+    resolvePreset argName value = do
+      when (Just argName == _fcSessionArgument)
+        $ throw400 NotSupported
+        $ "cannot preset argument "
+        <> argName
+        <<> ", as it is the session argument of the function"
+      arg <-
+        find ((Just argName ==) . faName) functionArgs
+          `onNothing` throw400 NotExists ("cannot preset argument " <> argName <<> ", as the function has no argument with that name")
+      let argType = CollectableTypeScalar $ ColumnScalar $ mkFunctionArgScalarType $ faType arg
+      modifyErr (("in the preset of argument " <> argName <<> ": ") <>)
+        $ runReaderT (parseCollectableType @('Postgres pgKind) argType value) ()
 
     showErrors allErrors =
       "the function "

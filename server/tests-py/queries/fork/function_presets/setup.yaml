@@ -1,0 +1,51 @@
+type: bulk
+args:
+
+- type: run_sql
+  args:
+    sql: |
+      CREATE TABLE fork_items (
+        id INTEGER PRIMARY KEY,
+        tenant_id INTEGER NOT NULL,
+        name TEXT NOT NULL
+      );
+      INSERT INTO fork_items (id, tenant_id, name) VALUES
+        (1, 1, 'red apple'),
+        (2, 1, 'red pear'),
+        (3, 2, 'red plum'),
+        (4, 2, 'green plum');
+
+      CREATE FUNCTION fork_search_items(tenant_id INTEGER, keyword TEXT)
+      RETURNS SETOF fork_items AS $$
+        SELECT * FROM fork_items i
+        WHERE i.tenant_id = $1 AND i.name LIKE '%' || $2 || '%'
+        ORDER BY i.id;
+      $$ LANGUAGE sql STABLE;
+
+      -- The preset argument comes after another argument, and both have defaults
+      CREATE FUNCTION fork_list_items(min_id INTEGER DEFAULT 0, tenant_id INTEGER DEFAULT 1)
+      RETURNS SETOF fork_items AS $$
+        SELECT * FROM fork_items i
+        WHERE i.id >= $1 AND i.tenant_id = $2
+        ORDER BY i.id;
+      $$ LANGUAGE sql STABLE;
+
+      CREATE FUNCTION fork_items_of_tenants(tenant_ids INTEGER[], hasura_session JSON)
+      RETURNS SETOF fork_items AS $$
+        SELECT i.id, i.tenant_id, hasura_session->>'x-hasura-role'
+        FROM fork_items i
+        WHERE i.tenant_id = ANY($1)
+        ORDER BY i.id;
+      $$ LANGUAGE sql STABLE;
+
+      CREATE FUNCTION fork_rename_item(tenant_id INTEGER, item_id INTEGER, new_name TEXT)
+      RETURNS SETOF fork_items AS $$
+        UPDATE fork_items i SET name = $3
+        WHERE i.tenant_id = $1 AND i.id = $2
+        RETURNING *;
+      $$ LANGUAGE sql VOLATILE;
+
+- type: track_table
+  args:
+    schema: public
+    name: fork_items

@@ -4914,6 +4914,13 @@
                 "properties": {
                     "role": {
                         "type": "string"
+                    },
+                    "set": {
+                        "additionalProperties": {
+                            "additionalProperties": true
+                        },
+                        "default": {},
+                        "type": "object"
                     }
                 },
                 "required": [

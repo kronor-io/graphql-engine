@@ -57,10 +57,10 @@ import Data.HashMap.Strict qualified as HashMap
 import Data.Hashable (hashWithSalt)
 import Data.Monoid
 import Data.Text.Extended
-import Hasura.Authentication.Session (SessionVariable)
 import Hasura.Function.Cache
 import Hasura.Prelude
 import Hasura.RQL.IR.BoolExp.RemoteRelationshipPredicate (RemoteRelRHSFetchWhereExp)
+import Hasura.RQL.IR.PartialSQLExp
 import Hasura.RQL.IR.Value
 import Hasura.RQL.Types.Backend
 import Hasura.RQL.Types.BackendTag (backendPrefix)
@@ -216,41 +216,6 @@ instance (Backend b) => HasCodec (BoolExp b) where
           <> "A value for \"_exists\" is an object with \"table\" and \"where\" properties where \"table\" is a table name, "
           <> "and \"where\" is another BoolExp expression. "
           <> "All other properties represent fields where the property name represents a column name, and the value represents a row value."
-
--- | Permissions get translated into boolean expressions that are threaded throuhgout the
--- parsers. For the leaf values of those permissions, we use this type, which references but doesn't
--- inline the session variables.
-data PartialSQLExp (backend :: BackendType)
-  = PSESessVar (SessionVarType backend) SessionVariable
-  | PSESession
-  | PSESQLExp (SQLExpression backend)
-  deriving (Generic)
-
-deriving instance (Backend b) => Eq (PartialSQLExp b)
-
-deriving instance (Backend b) => Show (PartialSQLExp b)
-
-instance
-  ( Backend b
-  ) =>
-  NFData (PartialSQLExp b)
-
-instance
-  ( Backend b
-  ) =>
-  Hashable (PartialSQLExp b)
-
-instance (Backend b) => ToJSON (PartialSQLExp b) where
-  toJSON = \case
-    PSESessVar colTy sessVar -> toJSON (colTy, sessVar)
-    PSESession -> String "hasura_session"
-    PSESQLExp e -> toJSON e
-
-isStaticValue :: PartialSQLExp backend -> Bool
-isStaticValue = \case
-  PSESessVar _ _ -> False
-  PSESession -> False
-  PSESQLExp _ -> True
 
 hasStaticExp :: (Backend b) => OpExpG b (PartialSQLExp b) -> Bool
 hasStaticExp = getAny . foldMap (Any . isStaticValue)

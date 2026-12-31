@@ -286,6 +286,10 @@ data InconsistentRoleEntity
       Text
       PermType
   | InconsistentRemoteSchemaPermission RemoteSchemaName
+  | InconsistentFunctionPermission
+      SourceName
+      -- | Function name, see the comment about the table name above
+      Text
   deriving stock (Show, Eq, Ord, Generic)
 
 instance Hashable InconsistentRoleEntity
@@ -300,6 +304,8 @@ instance ToTxt InconsistentRoleEntity where
       <> squote source
   toTxt (InconsistentRemoteSchemaPermission remoteSchemaName) =
     "remote schema: " <> squote remoteSchemaName
+  toTxt (InconsistentFunctionPermission source function) =
+    "argument presets of function: " <> function <> ", source: " <> squote source
 
 instance ToJSON InconsistentRoleEntity where
   toJSON = \case
@@ -311,6 +317,8 @@ instance ToJSON InconsistentRoleEntity where
         ]
     InconsistentRemoteSchemaPermission remoteSchemaName ->
       object ["remote_schema" .= remoteSchemaName]
+    InconsistentFunctionPermission sourceName functionName ->
+      object ["function" .= functionName, "source" .= sourceName]
 
 data InconsistentMetadata
   = InconsistentObject Text (Maybe Value) MetadataObject

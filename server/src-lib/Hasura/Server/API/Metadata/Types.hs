@@ -89,7 +89,7 @@ data RQLMetadataV1
   | RMUntrackFunction !(AnyBackend Functions.UnTrackFunction)
   | RMSetFunctionCustomization (AnyBackend Functions.SetFunctionCustomization)
   | -- Functions permissions
-    RMCreateFunctionPermission !(AnyBackend Functions.FunctionPermissionArgument)
+    RMCreateFunctionPermission !(AnyBackend Functions.CreateFunctionPermission)
   | RMDropFunctionPermission !(AnyBackend Functions.FunctionPermissionArgument)
   | -- Computed fields
     RMAddComputedField !(AnyBackend AddComputedField)

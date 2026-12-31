@@ -642,3 +642,45 @@ the role doesn't have a function permission for the function - provided the role
 returning table of the function.
 
 :::
+
+### Argument presets {#pg-function-argument-presets}
+
+A function permission can preset arguments of the function, using static values or
+[session variables](/auth/authorization/roles-variables.mdx). Preset arguments are removed from the
+`<function-name>_args` input object of the role, and their values are provided by the Hasura GraphQL Engine.
+
+**For example**, given the following function:
+
+```plsql
+CREATE FUNCTION search_foo(tenant_id integer, keyword text)
+RETURNS SETOF foo AS $$
+    SELECT * FROM foo
+    WHERE foo.tenant_id = search_foo.tenant_id AND foo.name ILIKE ('%' || keyword || '%')
+$$ LANGUAGE sql STABLE;
+```
+
+the role `user` can be restricted to its own tenant with:
+
+```json
+{
+  "type": "pg_create_function_permission",
+  "args": {
+    "function": "search_foo",
+    "source": "default",
+    "role": "user",
+    "set": {
+      "tenant_id": "X-Hasura-Tenant-Id"
+    }
+  }
+}
+```
+
+The role `user` then runs `search_foo(args: {keyword: "bar"})`, without a `tenant_id` argument.
+
+- Presets apply even if function permissions are inferred. In that case, remember that roles without a function
+  permission can access functions exposed as queries, and pass any argument.
+- An inherited role gets the presets of its parent roles' function permissions. If they differ, the function isn't
+  accessible to the inherited role, and the conflict is reported as a metadata inconsistency. To solve it, create a
+  function permission for the inherited role.
+- Only named arguments can be preset, and not the session argument. Presets don't apply to the `admin` role, nor to
+  computed fields.

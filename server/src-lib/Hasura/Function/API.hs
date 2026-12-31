@@ -1,7 +1,8 @@
 -- |
 -- Description: Create/delete SQL functions to/from Hasura metadata.
 module Hasura.Function.API
-  ( FunctionPermissionArgument (..),
+  ( CreateFunctionPermission (..),
+    FunctionPermissionArgument (..),
     SetFunctionCustomization (..),
     TrackFunction (..),
     TrackFunctionV2 (..),
@@ -240,6 +241,18 @@ instance (Backend b) => FromJSON (FunctionPermissionArgument b) where
         <*> o
         .: "role"
 
+-- | JSON API payload for 'pg_create_function_permission'.
+data CreateFunctionPermission b = CreateFunctionPermission
+  { _cfpFunction :: FunctionName b,
+    _cfpSource :: SourceName,
+    _cfpPermission :: FunctionPermissionInfo
+  }
+
+instance forall b. (Backend b) => FromJSON (CreateFunctionPermission b) where
+  parseJSON v = do
+    FunctionPermissionArgument {..} :: FunctionPermissionArgument b <- parseJSON v
+    CreateFunctionPermission _afpFunction _afpSource <$> parseJSON v
+
 runCreateFunctionPermission ::
   forall b m.
   ( CacheRWM m,
@@ -247,9 +260,10 @@ runCreateFunctionPermission ::
     MetadataM m,
     BackendMetadata b
   ) =>
-  FunctionPermissionArgument b ->
+  CreateFunctionPermission b ->
   m EncJSON
-runCreateFunctionPermission (FunctionPermissionArgument functionName source role) = do
+runCreateFunctionPermission (CreateFunctionPermission functionName source permission) = do
+  let role = _fpmRole permission
   metadata <- getMetadata
   sourceCache <- scSources <$> askSchemaCache
   functionInfo <- askFunctionInfo @b source functionName
@@ -284,7 +298,7 @@ runCreateFunctionPermission (FunctionPermissionArgument functionName source role
     . (smFunctions @b)
     . ix functionName
     . fmPermissions
-    %~ (:) (FunctionPermissionInfo role)
+    %~ (:) permission
   pure successMsg
 
 dropFunctionPermissionInMetadata ::

@@ -30,6 +30,7 @@ import Data.Semigroup.Foldable (Foldable1 (..))
 import Data.Sequence qualified as Seq
 import Data.Sequence.NonEmpty qualified as NESeq
 import Data.Text.Extended (toTxt, (<<>), (<>>))
+import Hasura.Authentication.Role (RoleName)
 import Hasura.Authentication.Session (SessionVariable, isSessionVariable, unsafeMkSessionVariable, userIdHeader)
 import Hasura.Backends.DataConnector.API qualified as API
 import Hasura.Backends.DataConnector.API.V0 (FunctionInfo (_fiDescription, _fiName))
@@ -42,11 +43,12 @@ import Hasura.Backends.DataConnector.Agent.Client qualified as Client
 import Hasura.Backends.Postgres.SQL.Types (PGDescription (..))
 import Hasura.Base.Error (Code (..), QErr (..), decodeValue, runAesonParser, throw400, withPathK)
 import Hasura.Function.Cache
-  ( FunctionConfig (..),
+  ( FunctionAccess (..),
+    FunctionConfig (..),
     FunctionExposedAs (FEAMutation, FEAQuery),
     FunctionInfo (..),
     FunctionOverloads (FunctionOverloads),
-    FunctionPermissionsMap,
+    FunctionPermissionInfo (..),
     FunctionVolatility (FTSTABLE, FTVOLATILE),
     InputArgument (..),
     TrackableFunctionInfo (..),
@@ -159,7 +161,7 @@ buildFunctionInfo' ::
   DC.FunctionName ->
   SystemDefined ->
   FunctionConfig 'DataConnector ->
-  FunctionPermissionsMap ->
+  HashMap RoleName FunctionPermissionInfo ->
   API.FunctionInfo ->
   Maybe Text ->
   NamingCase ->
@@ -172,12 +174,15 @@ buildFunctionInfo'
   funcName
   sysDefined
   funcConfig@FunctionConfig {..}
-  permissionMap
+  permissions
   (API.FunctionInfo infoName infoType returnType infoSet infoArgs infoDesc)
   funcComment
   namingCase =
     do
       funcGivenName <- functionGraphQLName @'DataConnector funcName `onLeft` throwError
+      -- See Note [Function argument presets]
+      unless (all (HashMap.null . _fpmSet) permissions)
+        $ throw400 NotSupported "Function argument presets are not supported for Data Connector sources"
       let (volitility, exposeAs) = case infoType of
             API.FRead -> (FTSTABLE, FEAQuery)
             API.FWrite -> (FTVOLATILE, FEAMutation)
@@ -230,7 +235,7 @@ buildFunctionInfo'
                 _fiInputArgs = inputArguments,
                 _fiReturnType = functionReturnType,
                 _fiDescription = infoDesc,
-                _fiPermissions = permissionMap,
+                _fiPermissions = FAAllowed mempty <$ permissions,
                 _fiJsonAggSelect = jsonAggSelect,
                 _fiComment = funcComment
               }

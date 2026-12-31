@@ -33,6 +33,7 @@ rm -f graphql-engine.tix
 ALL_FORK_TESTS=(
   test_fork_api_limits.py
   test_fork_connection_templates.py
+  test_fork_function_presets.py
   test_fork_introspection_control.py
   test_fork_one_of.py
   test_fork_opentelemetry.py
