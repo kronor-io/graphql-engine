@@ -1,0 +1,12 @@
+type: bulk
+args:
+
+- type: run_sql
+  args:
+    cascade: true
+    sql: |
+      DROP FUNCTION IF EXISTS fork_search_items(INTEGER, TEXT);
+      DROP FUNCTION IF EXISTS fork_list_items(INTEGER, INTEGER);
+      DROP FUNCTION IF EXISTS fork_items_of_tenants(INTEGER[], JSON);
+      DROP FUNCTION IF EXISTS fork_rename_item(INTEGER, INTEGER, TEXT);
+      DROP TABLE IF EXISTS fork_items CASCADE;

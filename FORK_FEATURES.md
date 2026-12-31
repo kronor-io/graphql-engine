@@ -539,3 +539,74 @@ and its value must not be `null`.
 - Remote relationships: `stripObject` in
   `server/src-lib/Hasura/RemoteSchema/SchemaCache/RemoteRelationship.hs`
 - Tests: `server/tests-py/test_fork_one_of.py`
+
+---
+
+## 10. Presets for Tracked Function Arguments
+
+Function permissions can preset arguments of a tracked function, with static values or
+session variables, like column presets do for tables. Implements
+[hasura/graphql-engine#7491](https://github.com/hasura/graphql-engine/issues/7491), which
+upstream declined for v2. Only for Postgres-family sources (Postgres, Citus, CockroachDB).
+
+### Configuration
+
+```json
+{
+  "type": "pg_create_function_permission",
+  "args": {
+    "function": "search_foo",
+    "source": "default",
+    "role": "user",
+    "set": { "tenant_id": "X-Hasura-Tenant-Id" }
+  }
+}
+```
+
+In the metadata, `set` is next to the role:
+
+```yaml
+- function:
+    name: search_foo
+    schema: public
+  permissions:
+    - role: user
+      set:
+        tenant_id: X-Hasura-Tenant-Id
+```
+
+To change the presets of a permission, drop it and create it again (in a `bulk` request).
+
+### Behavior
+
+1. Preset arguments are removed from the role's `<function>_args` input object. If no
+   argument is left, the field has no `args` argument.
+2. This applies to queries, aggregates, Relay connections, subscriptions and mutations.
+   Computed fields are not affected, and the admin role has no presets.
+3. A request without the session variable of a preset fails.
+4. Presets apply even when function permissions are inferred
+   (`HASURA_GRAPHQL_INFER_FUNCTION_PERMISSIONS`, true by default). In that mode, roles
+   without a function permission can still call `query` functions, with any argument.
+5. An invalid preset (unknown argument, session argument, wrong type, presets for the
+   `admin` role), or a role listed twice with different presets, makes the whole
+   function inconsistent, so it's never exposed without its presets. As with column
+   presets, strings are not validated: Postgres rejects the query if it can't cast them.
+6. Inherited roles get the presets of their parents' function permissions. If those
+   differ, the inherited role can't access the function, and
+   `get_inconsistent_metadata` reports the conflict. An explicit function permission for
+   the inherited role solves it.
+
+This also fixes an upstream bug: when all the arguments had defaults and the query omitted
+`args`, the session argument wasn't passed to the function.
+
+### Code
+
+- Metadata and semantics: `server/src-lib/Hasura/Function/Cache.hs`
+  (`FunctionPermissionInfo`, `FunctionAccess`, Note [Function argument presets])
+- Validation: `resolvePermission` in
+  `server/src-lib/Hasura/Backends/Postgres/DDL/Function.hs`
+- Duplicate and inherited roles: `collectFunctionPermissions` and `inheritFunctionPermissions` in
+  `server/src-lib/Hasura/RQL/DDL/Schema/Cache/Permission.hs`
+- GraphQL schema: `functionArgs` in
+  `server/src-lib/Hasura/Backends/Postgres/Schema/Select.hs`
+- Tests: `server/tests-py/test_fork_function_presets.py`

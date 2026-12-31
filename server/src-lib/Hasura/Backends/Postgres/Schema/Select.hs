@@ -267,7 +267,7 @@ computedFieldPG ComputedFieldInfo {..} parentTable tableInfo = runMaybeT do
       ComputedFieldFunction ('Postgres pgKind) ->
       SchemaT r m (InputFieldsParser (FunctionArgsExp ('Postgres pgKind) (IR.UnpreparedValue ('Postgres pgKind))))
     computedFieldFunctionArgs sourceName ComputedFieldFunction {..} = do
-      functionArgs (FTAComputedField _cfiName sourceName parentTable) (IAUserProvided <$> _cffInputArgs)
+      functionArgs (FTAComputedField _cfiName sourceName parentTable) mempty (IAUserProvided <$> _cffInputArgs)
         <&> fmap addTableAndSessionArgument
       where
         addTableAndSessionArgument args@(FunctionArgsExp positional named) =
@@ -288,7 +288,11 @@ customSQLFunctionArgs ::
   G.Name ->
   G.Name ->
   SchemaT r m (InputFieldsParser (FunctionArgsExp ('Postgres pgKind) (IR.UnpreparedValue ('Postgres pgKind))))
-customSQLFunctionArgs FunctionInfo {..} functionName functionArgsName =
+customSQLFunctionArgs FunctionInfo {..} functionName functionArgsName = do
+  roleName <- retrieve scRole
+  let presets = case HashMap.lookup roleName _fiPermissions of
+        Just (FAAllowed rolePresets) -> rolePresets
+        _ -> mempty
   functionArgs
     ( FTACustomFunction
         $ CustomFunctionNames
@@ -296,6 +300,7 @@ customSQLFunctionArgs FunctionInfo {..} functionName functionArgsName =
             cfnArgsName = functionArgsName
           }
     )
+    (Postgres.AEInput . partialSQLExpToUnpreparedValue <$> presets)
     _fiInputArgs
 
 -- | Parses the arguments to the underlying sql function of a computed field or
@@ -306,16 +311,18 @@ customSQLFunctionArgs FunctionInfo {..} functionName functionArgsName =
 --   is also named "arg_$n". (FIXME: link to an issue?)
 --
 --   If the function requires no argument, or if its only argument is not
---   user-provided (the session argument in the case of custom functions, the
---   table row argument in the case of computed fields), the args object will
---   be omitted.
+--   user-provided (the session argument and the arguments preset for the role in
+--   the case of custom functions, the table row argument in the case of computed
+--   fields), the args object will be omitted.
 functionArgs ::
   forall r m pgKind.
   (MonadBuildSchema ('Postgres pgKind) r m) =>
   FunctionTrackedAs ('Postgres pgKind) ->
+  -- | preset arguments, see Note [Function argument presets]
+  HashMap FunctionArgName (Postgres.ArgumentExp (IR.UnpreparedValue ('Postgres pgKind))) ->
   Seq.Seq (FunctionInputArgument ('Postgres pgKind)) ->
   SchemaT r m (InputFieldsParser (FunctionArgsExp ('Postgres pgKind) (IR.UnpreparedValue ('Postgres pgKind))))
-functionArgs functionTrackedAs (toList -> inputArgs) = do
+functionArgs functionTrackedAs presets (toList -> inputArgs) = do
   sourceInfo :: SourceInfo ('Postgres pgKind) <- asks getter
   enableNamingConventionSep2023 <- (== Options.EnableNamingConventionSep2023) <$> retrieve Options.soNamingConventionSep2023
   let customization = _siCustomization sourceInfo
@@ -325,14 +332,15 @@ functionArgs functionTrackedAs (toList -> inputArgs) = do
       mkTypename = runMkTypename $ _rscTypeNames customization
       -- First, we iterate through the original sql arguments in order, to find the
       -- corresponding graphql names. At the same time, we create the input field
-      -- parsers, in three groups: session argument, optional arguments, and
-      -- mandatory arguments. Optional arguments have a default value, mandatory
-      -- arguments don't.
-      (names, session, optional, mandatory) = mconcat $ snd $ mapAccumL (splitArguments tCase) 1 inputArgs
-      defaultArguments = FunctionArgsExp (snd <$> session) HashMap.empty
+      -- parsers, in three groups: implicit arguments (the session argument and
+      -- the presets), optional arguments, and mandatory arguments. Optional
+      -- arguments have a default value, mandatory arguments don't.
+      (names, implicit, optional, mandatory) = mconcat $ snd $ mapAccumL (splitArguments tCase) 1 inputArgs
+      defaultArguments = FunctionArgsExp (snd <$> implicit) HashMap.empty
+      sessionArguments = [name | IASessionVariables name <- inputArgs]
 
   if
-    | length session > 1 ->
+    | length sessionArguments > 1 ->
         -- We somehow found more than one session argument; this should never
         -- happen and is an error on our side.
         throw500 "there shouldn't be more than one session argument"
@@ -366,31 +374,36 @@ functionArgs functionTrackedAs (toList -> inputArgs) = do
                 FTACustomFunction (CustomFunctionNames {cfnFunctionName}) ->
                   G.Description $ "input parameters for function " <>> cfnFunctionName
             objectParser =
-              P.object objectName Nothing (sequenceA argumentParsers) `P.bind` \arguments -> do
-                -- After successfully parsing, we create a dictionary of the parsed fields
-                -- and we re-iterate through the original list of sql arguments, now with
-                -- the knowledge of their graphql name.
-                let foundArguments = HashMap.fromList $ catMaybes arguments <> session
-                    argsWithNames = zip names inputArgs
+              P.object objectName Nothing (sequenceA argumentParsers) `P.bind` (makeArguments . catMaybes)
 
-                -- All elements (in the orignal sql order) that are found in the result map
-                -- are treated as positional arguments, whether they were originally named or
-                -- not.
-                (positional, left) <- spanMaybeM (\(name, _) -> pure $ HashMap.lookup name foundArguments) argsWithNames
+            makeArguments arguments = do
+              -- After successfully parsing, we create a dictionary of the parsed fields
+              -- and we re-iterate through the original list of sql arguments, now with
+              -- the knowledge of their graphql name.
+              let foundArguments = HashMap.fromList $ arguments <> implicit
+                  argsWithNames = zip names inputArgs
 
-                -- If there are arguments left, it means we found one that was not passed
-                -- positionally. As a result, any remaining argument will have to be passed
-                -- by name. We fail with a parse error if we encounter a positional sql
-                -- argument (that does not have a name in the sql function), as:
-                --   * only the last positional arguments can be omitted;
-                --   * it has no name we can use.
-                -- We also fail if we find a mandatory argument that was not
-                -- provided by the user.
-                named <- HashMap.fromList . catMaybes <$> traverse (namedArgument foundArguments) left
-                pure $ FunctionArgsExp positional named
+              -- All elements (in the orignal sql order) that are found in the result map
+              -- are treated as positional arguments, whether they were originally named or
+              -- not.
+              (positional, left) <- spanMaybeM (\(name, _) -> pure $ HashMap.lookup name foundArguments) argsWithNames
+
+              -- If there are arguments left, it means we found one that was not passed
+              -- positionally. As a result, any remaining argument will have to be passed
+              -- by name. We fail with a parse error if we encounter a positional sql
+              -- argument (that does not have a name in the sql function), as:
+              --   * only the last positional arguments can be omitted;
+              --   * it has no name we can use.
+              -- We also fail if we find a mandatory argument that was not
+              -- provided by the user.
+              named <- HashMap.fromList . catMaybes <$> traverse (namedArgument foundArguments) left
+              pure $ FunctionArgsExp positional named
         pure
           $ if null mandatory
-            then P.fieldOptional fieldName (Just fieldDesc) objectParser <&> fromMaybe emptyFunctionArgsExp
+            then
+              -- When the args object is omitted, we still have to pass the
+              -- implicit arguments to the function.
+              P.fieldOptional fieldName (Just fieldDesc) objectParser `P.bindFields` maybe (makeArguments []) pure
             else P.field fieldName (Just fieldDesc) objectParser
   where
     sessionPlaceholder :: Postgres.ArgumentExp (IR.UnpreparedValue b)
@@ -402,7 +415,7 @@ functionArgs functionTrackedAs (toList -> inputArgs) = do
       FunctionInputArgument ('Postgres pgKind) ->
       ( Int,
         ( [Text], -- graphql names, in order
-          [(Text, Postgres.ArgumentExp (IR.UnpreparedValue ('Postgres pgKind)))], -- session argument
+          [(Text, Postgres.ArgumentExp (IR.UnpreparedValue ('Postgres pgKind)))], -- implicit arguments
           [SchemaT r m (InputFieldsParser (Maybe (Text, Postgres.ArgumentExp (IR.UnpreparedValue ('Postgres pgKind)))))], -- optional argument
           [SchemaT r m (InputFieldsParser (Maybe (Text, Postgres.ArgumentExp (IR.UnpreparedValue ('Postgres pgKind)))))] -- mandatory argument
         )
@@ -416,6 +429,11 @@ functionArgs functionTrackedAs (toList -> inputArgs) = do
               []
             )
           )
+    splitArguments _tCase positionalIndex (IAUserProvided arg)
+      | Just name <- Postgres.faName arg,
+        Just value <- HashMap.lookup name presets =
+          let argName = getFuncArgNameTxt name
+           in (positionalIndex, ([argName], [(argName, value)], [], []))
     splitArguments tCase positionalIndex (IAUserProvided arg) =
       let (argName, newIndex) = case Postgres.faName arg of
             Nothing -> ("arg_" <> tshow positionalIndex, positionalIndex + 1)

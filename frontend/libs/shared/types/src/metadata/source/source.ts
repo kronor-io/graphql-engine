@@ -88,6 +88,7 @@ export type MetadataFunction = {
 export type FunctionPermission = {
   role: string;
   definition?: Record<string, any>;
+  set?: Record<string, any>;
 };
 
 type BaseSource = {

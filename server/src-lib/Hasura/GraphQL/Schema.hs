@@ -1247,10 +1247,11 @@ buildQueryAndSubscriptionFields mkRootFieldName sourceInfo tables (takeExposedAs
         guard
           $ roleName
           == adminRoleName
-          || roleName
-          `HashMap.member` _fiPermissions functionInfo
-          || functionPermsCtx
-          == Options.InferFunctionPermissions
+          || case HashMap.lookup roleName (_fiPermissions functionInfo) of
+            Just (FAAllowed _) -> True
+            -- See Note [Function argument presets]
+            Just FAConflictingPresets -> False
+            Nothing -> functionPermsCtx == Options.InferFunctionPermissions
         let targetReturnName = _fiReturnType functionInfo
         lift $ mkRFs $ buildFunctionQueryFields mkRootFieldName functionName functionInfo targetReturnName
   nativeQueryRootFields <-
@@ -1423,8 +1424,9 @@ buildMutationFields mkRootFieldName scenario sourceInfo tables (takeExposedAs FE
       -- mutation functions for non-admin roles. See Note [Function Permissions]
       roleName
       == adminRoleName
-      || roleName
-      `HashMap.member` _fiPermissions functionInfo
+      || case HashMap.lookup roleName (_fiPermissions functionInfo) of
+        Just (FAAllowed _) -> True
+        _ -> False
     lift $ mkRFs MDBR $ buildFunctionMutationFields mkRootFieldName functionName functionInfo targetTableName
   pure $ concat $ tableMutations <> catMaybes functionMutations
   where

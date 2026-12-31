@@ -6,7 +6,9 @@
 module Hasura.Function.Cache
   ( DBFunctionsMetadata,
     FunctionOverloads (..),
+    FunctionAccess (..),
     FunctionArgName (..),
+    FunctionArgumentPresets,
     FunctionCache,
     FunctionConfig (..),
     FunctionCustomRootFields (..),
@@ -43,6 +45,7 @@ import Data.Text qualified as T
 import Data.Text.Extended
 import Hasura.Authentication.Role (RoleName)
 import Hasura.Prelude
+import Hasura.RQL.IR.PartialSQLExp (PartialSQLExp)
 import Hasura.RQL.Types.Backend
 import Hasura.RQL.Types.BackendType
 import Hasura.RQL.Types.Common
@@ -107,8 +110,13 @@ instance ToJSON FunctionExposedAs where
   toJSON = genericToJSON defaultOptions {sumEncoding = UntaggedValue, constructorTagModifier = map toLower . drop 3}
   toEncoding = genericToEncoding defaultOptions {sumEncoding = UntaggedValue, constructorTagModifier = map toLower . drop 3}
 
-newtype FunctionPermissionInfo = FunctionPermissionInfo
-  { _fpmRole :: RoleName
+-- | A function permission, as written in the metadata.
+data FunctionPermissionInfo = FunctionPermissionInfo
+  { _fpmRole :: RoleName,
+    -- | Argument presets: the values of these arguments, static or taken from
+    -- session variables, are provided by the engine. The role can't see them.
+    -- See Note [Function argument presets].
+    _fpmSet :: HashMap FunctionArgName Value
   }
   deriving (Show, Eq, Generic)
 
@@ -118,15 +126,79 @@ instance HasCodec FunctionPermissionInfo where
       $ FunctionPermissionInfo
       <$> AC.requiredField' "role"
       AC..= _fpmRole
+        <*> AC.optionalFieldWithOmittedDefault' "set" mempty
+      AC..= _fpmSet
 
 instance FromJSON FunctionPermissionInfo where
-  parseJSON = genericParseJSON hasuraJSON
+  parseJSON = withObject "FunctionPermissionInfo" $ \o ->
+    FunctionPermissionInfo
+      <$> o
+      .: "role"
+      <*> o
+      .:? "set"
+      .!= mempty
 
 instance ToJSON FunctionPermissionInfo where
-  toJSON = genericToJSON hasuraJSON
-  toEncoding = genericToEncoding hasuraJSON
+  toJSON FunctionPermissionInfo {..} =
+    object
+      $ ["role" Data.Aeson..= _fpmRole]
+      <> ["set" Data.Aeson..= _fpmSet | not (HashMap.null _fpmSet)]
 
-type FunctionPermissionsMap = HashMap RoleName FunctionPermissionInfo
+{- Note [Function argument presets]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A function permission can preset arguments of the function with the "set" key,
+like insert and update permissions do for columns:
+
+    permissions:
+      - role: user
+        set:
+          tenant_id: X-Hasura-Tenant-Id
+
+For that role, preset arguments are removed from the "args" input object, and
+the engine passes their values to the function.
+
+Presets are used to restrict what a role can do, so we must never call a
+function without them:
+
+  * Presets apply even when function permissions are inferred, in which case
+    roles without a function permission can also call the function.
+
+  * An invalid preset (e.g. the argument doesn't exist) makes the whole function
+    inconsistent. Ignoring only that permission would expose the function
+    without the preset when function permissions are inferred.
+
+  * The function is also inconsistent if a role is listed twice with different
+    presets, as we would ignore some of them, or if there are presets for the
+    admin role, which is never restricted.
+
+  * An inherited role gets the presets of its parents' function permissions. If
+    those differ, the role can't access the function, and we report the conflict
+    as an inconsistency. We need to remember this ('FAConflictingPresets'), as
+    a missing permission doesn't deny access when permissions are inferred. A
+    permission defined explicitly for the inherited role solves the conflict.
+-}
+
+-- | The preset arguments of a function for some role, with their values.
+type FunctionArgumentPresets b = HashMap FunctionArgName (PartialSQLExp b)
+
+-- | Whether a role can access a function.
+-- See Note [Function argument presets].
+data FunctionAccess b
+  = FAAllowed (FunctionArgumentPresets b)
+  | -- | The role inherits different presets from its parents: deny access.
+    FAConflictingPresets
+  deriving (Generic)
+
+deriving instance (Backend b) => Show (FunctionAccess b)
+
+deriving instance (Backend b) => Eq (FunctionAccess b)
+
+instance (Backend b) => ToJSON (FunctionAccess b) where
+  toJSON = \case
+    FAAllowed presets -> object ["set" Data.Aeson..= presets]
+    FAConflictingPresets -> object ["conflicting_presets" Data.Aeson..= True]
+
+type FunctionPermissionsMap b = HashMap RoleName (FunctionAccess b)
 
 -- | Custom root fields for functions. When set, will be the names exposed
 --   to the user in the schema.
@@ -212,7 +284,7 @@ data FunctionInfo (b :: BackendType) = FunctionInfo
     -- | this field represents the description of the function as present on the database
     _fiDescription :: Maybe Text,
     -- | Roles to which the function is accessible
-    _fiPermissions :: FunctionPermissionsMap,
+    _fiPermissions :: FunctionPermissionsMap b,
     _fiJsonAggSelect :: JsonAggSelect,
     _fiComment :: Maybe Text
   }

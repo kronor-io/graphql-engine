@@ -10,6 +10,7 @@ module Hasura.Backends.BigQuery.DDL
 where
 
 import Data.Aeson
+import Hasura.Authentication.Role (RoleName)
 import Hasura.Authentication.Session (SessionVariable, isSessionVariable, unsafeMkSessionVariable, userIdHeader)
 import Hasura.Backends.BigQuery.DDL.BoolExp
 import Hasura.Backends.BigQuery.DDL.ComputedField as M
@@ -47,7 +48,7 @@ buildFunctionInfo ::
   FunctionName 'BigQuery ->
   SystemDefined ->
   FunctionConfig 'BigQuery ->
-  FunctionPermissionsMap ->
+  HashMap RoleName FunctionPermissionInfo ->
   RawFunctionInfo 'BigQuery ->
   Maybe Text ->
   NamingCase ->

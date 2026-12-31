@@ -204,6 +204,7 @@ X-Hasura-Role: admin
 | function | true     | [FunctionName](/api-reference/syntax-defs.mdx#functionname) | Name of the SQL function                                         |
 | role     | true     | [RoleName](/api-reference/syntax-defs.mdx#rolename)         | Name of the role                                                 |
 | source   | false    | Text                                                        | Name of the source database of the function (default: `default`) |
+| set      | false    | Object ([Argument name](https://www.postgresql.org/docs/current/sql-syntax-calling-funcs.html) : value) | Argument presets: static values, or session variables such as `X-Hasura-User-Id`. See [Argument presets](/schema/postgres/custom-functions.mdx#pg-function-argument-presets) |
 
 ## pg_drop_function_permission {#metadata-pg-drop-function-permission}
 

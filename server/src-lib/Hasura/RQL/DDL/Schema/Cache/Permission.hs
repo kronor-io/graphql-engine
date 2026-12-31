@@ -4,6 +4,8 @@ module Hasura.RQL.DDL.Schema.Cache.Permission
     OrderedRoles,
     _unOrderedRoles,
     mkBooleanPermissionMap,
+    collectFunctionPermissions,
+    inheritFunctionPermissions,
     resolveCheckPermission,
     buildLogicalModelPermissions,
   )
@@ -18,6 +20,7 @@ import Data.Sequence qualified as Seq
 import Data.Text.Extended
 import Hasura.Authentication.Role
 import Hasura.Base.Error
+import Hasura.Function.Cache (FunctionAccess (..), FunctionPermissionInfo (..), FunctionPermissionsMap)
 import Hasura.LogicalModel.API (LogicalModelName)
 import Hasura.LogicalModel.Fields (LogicalModelFieldsLookupRT (..), LogicalModelFieldsRM (..), runLogicalModelFieldsLookup)
 import Hasura.LogicalModel.Metadata (LogicalModelMetadata (..), WithLogicalModel (..))
@@ -104,6 +107,57 @@ mkBooleanPermissionMap constructorFn metadataPermissions orderedRoles =
            in if canInheritPermission
                 then HashMap.insert roleName (constructorFn roleName) accumulatedPermMap
                 else accumulatedPermMap
+
+-- | Index the permissions of a function, as listed in the metadata, by role.
+--
+-- Fails rather than ignoring presets: see Note [Function argument presets].
+-- Repeated entries that are identical, and entries for the admin role without
+-- presets, have always been accepted and are harmless.
+collectFunctionPermissions ::
+  (MonadError QErr m) =>
+  [FunctionPermissionInfo] ->
+  m (HashMap RoleName FunctionPermissionInfo)
+collectFunctionPermissions = foldlM collect mempty
+  where
+    collect permissions permission@(FunctionPermissionInfo role presets) = do
+      when (role == adminRoleName && not (HashMap.null presets))
+        $ throw400 NotSupported "cannot preset function arguments for the admin role"
+      for_ (HashMap.lookup role permissions) \other ->
+        when (other /= permission)
+          $ throw400 AlreadyExists
+          $ "multiple permissions with different argument presets are defined for role "
+          <>> role
+      pure $ HashMap.insert role permission permissions
+
+-- | Add the function permissions of inherited roles to the ones defined in the
+-- metadata. Explicit permissions take precedence over inherited ones.
+--
+-- See Note [Function argument presets] for how presets are inherited.
+inheritFunctionPermissions ::
+  forall b m.
+  (MonadWriter (Seq CollectItem) m, Backend b) =>
+  SourceName ->
+  FunctionName b ->
+  OrderedRoles ->
+  FunctionPermissionsMap b ->
+  m (FunctionPermissionsMap b)
+inheritFunctionPermissions sourceName functionName orderedRoles metadataPermissions =
+  foldlM inherit metadataPermissions $ _unOrderedRoles orderedRoles
+  where
+    inherit accumulatedPermMap (Role roleName (ParentRoles parentRoles))
+      | roleName `HashMap.member` accumulatedPermMap = pure accumulatedPermMap
+      | otherwise =
+          case mapMaybe (`HashMap.lookup` accumulatedPermMap) (toList parentRoles) of
+            [] -> pure accumulatedPermMap
+            access : others -> do
+              let combined = if all (== access) others then access else FAConflictingPresets
+              when (combined == FAConflictingPresets)
+                $ tell
+                $ Seq.singleton
+                $ CollectInconsistentMetadata
+                $ ConflictingInheritedPermission roleName
+                $ InconsistentFunctionPermission sourceName (toTxt functionName)
+              pure $ HashMap.insert roleName combined accumulatedPermMap
 
 -- | `OrderedRoles` is a data type to hold topologically sorted roles
 --   according to each role's parent roles, see `orderRoles` for more details.

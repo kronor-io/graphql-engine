@@ -1134,8 +1134,6 @@ buildSchemaCacheRule logger env disableNativeQueryValidation mSchemaRegistryCont
                         $ AB.mkAnyBackend
                         $ SOIFunction @b qf
                     addFunctionContext e = "in function " <> qf <<> ": " <> e
-                    metadataPermissions = mapFromL _fpmRole functionPermissions
-                    permissionsMap = mkBooleanPermissionMap FunctionPermissionInfo metadataPermissions orderedRoles
                 withRecordInconsistencyM metadataObject $ modifyErr addFunctionContext do
                   funcDefs <-
                     onNothing
@@ -1143,9 +1141,11 @@ buildSchemaCacheRule logger env disableNativeQueryValidation mSchemaRegistryCont
                       (throw400 NotExists $ "no such function exists: " <>> qf)
 
                   rawfunctionInfo <- getSingleUniqueFunctionOverload @b qf funcDefs
-                  (functionInfo, dep) <- buildFunctionInfo sourceName qf systemDefined config permissionsMap rawfunctionInfo comment namingConv
+                  metadataPermissions <- collectFunctionPermissions functionPermissions
+                  (functionInfo, dep) <- buildFunctionInfo sourceName qf systemDefined config metadataPermissions rawfunctionInfo comment namingConv
                   recordDependenciesM metadataObject schemaObject (Seq.singleton dep)
-                  pure functionInfo
+                  allPermissions <- inheritFunctionPermissions sourceName qf orderedRoles $ _fiPermissions functionInfo
+                  pure functionInfo {_fiPermissions = allPermissions}
 
       let functionCache = mapFromL _fiSQLName $ catMaybes functionCacheMaybes
 

@@ -18,6 +18,7 @@ module Hasura.Backends.MSSQL.DDL
 where
 
 import Data.Aeson
+import Hasura.Authentication.Role (RoleName)
 import Hasura.Authentication.Session (SessionVariable, isSessionVariable, unsafeMkSessionVariable, userIdHeader)
 import Hasura.Backends.MSSQL.DDL.BoolExp as M
 import Hasura.Backends.MSSQL.DDL.Source as M
@@ -70,7 +71,7 @@ buildFunctionInfo ::
   FunctionName 'MSSQL ->
   SystemDefined ->
   FunctionConfig 'MSSQL ->
-  FunctionPermissionsMap ->
+  HashMap RoleName FunctionPermissionInfo ->
   RawFunctionInfo 'MSSQL ->
   Maybe Text ->
   NamingCase ->

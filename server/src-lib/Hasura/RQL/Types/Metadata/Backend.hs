@@ -8,6 +8,7 @@ import Control.Monad.Trans.Control (MonadBaseControl)
 import Data.Aeson
 import Data.Environment qualified as Env
 import Data.Has (Has)
+import Hasura.Authentication.Role (RoleName)
 import Hasura.Base.Error
 import Hasura.Function.Cache
 import Hasura.Incremental qualified as Inc
@@ -166,7 +167,8 @@ class
     FunctionName b ->
     SystemDefined ->
     FunctionConfig b ->
-    FunctionPermissionsMap ->
+    -- | function permissions defined in the metadata, not including inherited ones
+    HashMap RoleName FunctionPermissionInfo ->
     RawFunctionInfo b ->
     -- | the function comment
     Maybe Text ->
