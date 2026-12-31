@@ -36,6 +36,7 @@ ALL_FORK_TESTS=(
   test_fork_introspection_control.py
   test_fork_one_of.py
   test_fork_opentelemetry.py
+  test_fork_remote_schema_refetch.py
   test_fork_request_body_limit.py
   test_fork_schema_reuse.py
   test_fork_stored_introspection.py
