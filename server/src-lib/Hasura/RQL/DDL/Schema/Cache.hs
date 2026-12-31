@@ -64,7 +64,8 @@ import Hasura.LogicalModelResolver.Metadata (InlineLogicalModelMetadata (..), Lo
 import Hasura.Metadata.Class
 import Hasura.NativeQuery.Cache (NativeQueryCache, NativeQueryInfo (..))
 import Hasura.NativeQuery.Lenses (nqmReturns)
-import Hasura.NativeQuery.Metadata (NativeQueryMetadata (..), getNativeQueryName)
+import Hasura.NativeQuery.Metadata (InterpolatedQuery, NativeQueryMetadata (..), NativeQueryName, getNativeQueryName)
+import Hasura.NativeQuery.Metadata qualified as NativeQuery
 import Hasura.NativeQuery.Validation (DisableNativeQueryValidation)
 import Hasura.Prelude
 import Hasura.QueryTags
@@ -403,10 +404,11 @@ until the new one is swapped in.
 So the build is split in two. 'fetchExternalInputs' runs on every build and
 fetches everything that comes from outside the metadata, with the same
 invalidation-based caching as before: each source's configuration and
-introspection, the values of its enum tables, and each remote schema's
-introspection. The rest, the catalog and the GraphQL schema, is built by
-'buildCatalogAndSchema' from the metadata and those fetched inputs, and is
-cached on the dynamic config and 'schemaInputsFingerprint', which summarises:
+introspection, the values of its enum tables, whether its native queries are
+valid, and each remote schema's introspection. The rest, the catalog and the
+GraphQL schema, is built by 'buildCatalogAndSchema' from the metadata and those
+fetched inputs, and is cached on the dynamic config and
+'schemaInputsFingerprint', which summarises:
 
 - the metadata, as the JSON it is stored as. Comparing 'Metadata' values with
   '==' is not enough: after `replace_metadata` some parts (e.g. remote schema
@@ -414,15 +416,24 @@ cached on the dynamic config and 'schemaInputsFingerprint', which summarises:
   reload they have the order Hasura prints them in, so the same metadata
   compares unequal depending on how it was last loaded;
 - each source's introspection and enum table values;
+- the result of validating each native query against its source. A native query
+  can use tables, functions and types that are not tracked, so a change to those
+  can break or repair it without changing the introspection;
 - each remote schema's introspection, or the error fetching it;
 - which objects were found inconsistent while fetching, by name (e.g. an
   unreachable source). The reasons are left out: they do not change what is
   built.
 
 If these are unchanged, the previous catalog and schema are returned as they
-are, and the freshly fetched source configurations are dropped. Otherwise
-everything is built as before, with the fetched inputs taking the place of
-fetching them during the build.
+are, and the freshly fetched source configurations are dropped. So
+`replace_metadata` and `reload_metadata` keep the open database connections when
+nothing has changed. `run_sql` must not: the SQL can change the state of the
+connection it runs on (e.g. `SET search_path`), and that connection goes back to
+the pool. It sets 'ciSchema', which changes '_ikSchema', which is part of the
+cache key too.
+
+Otherwise everything is built as before, with the fetched inputs taking the
+place of fetching them during the build.
 
 The cache is 'Inc.cacheShallow': when the fingerprint changes, the catalog and
 schema are built from scratch rather than incrementally. Keeping the
@@ -444,7 +455,9 @@ catalog and schema are always rebuilt when the build:
 data FetchedSource b = FetchedSource
   { _fsConfig :: SourceConfig b,
     _fsIntrospection :: DBObjectsIntrospection b,
-    _fsEnumValues :: HashMap (TableName b) (Either QErr EnumValues)
+    _fsEnumValues :: HashMap (TableName b) (Either QErr EnumValues),
+    -- | The code of each native query that could be validated, or why it is invalid
+    _fsNativeQueries :: HashMap NativeQueryName (Either QErr (InterpolatedQuery NativeQuery.ArgumentName))
   }
 
 -- | Everything a build needs from outside the metadata. See Note [Reusing the
@@ -503,6 +516,11 @@ schemaInputsFingerprint buildReason metadata fetched inconsistentObjects
                 sortOn fst
                   [ (toTxt table, bimap qeError (sortOn fst . HashMap.toList) values)
                   | (table, values) <- HashMap.toList _fsEnumValues
+                  ],
+                -- The code is part of the metadata
+                sortOn fst
+                  [ (toTxt name, either Just (const Nothing) result)
+                  | (name, result) <- HashMap.toList _fsNativeQueries
                   ]
               )
       ]
@@ -708,15 +726,16 @@ buildSchemaCacheRule logger env disableNativeQueryValidation mSchemaRegistryCont
       -- See Note [Reusing the catalog and schema when their inputs are unchanged]
       (fetched, fetchedInfo) <- runWriterA fetchExternalInputs -< (dynamicConfig, metadataDep, invalidationKeysDep, storedIntrospection)
       buildReason <- bindA -< ask
+      schemaInvalidationKey <- Inc.dependOn -< Inc.selectD #_ikSchema invalidationKeysDep
       let (fetchedInconsistentObjects, fetchedDependencies, fetchedStoredIntrospections) = partitionCollectedInfo fetchedInfo
           fingerprint = schemaInputsFingerprint buildReason metadata fetched fetchedInconsistentObjects
       (inconsistentObjects, storedIntrospections, out2, out3) <-
         Inc.cacheShallow buildCatalogAndSchema
           -<
-            ((dynamicConfig, fingerprint), Unkeyed (metadata, metadataDep, invalidationKeysDep, storedIntrospection, fetched, fetchedDependencies))
+            ((dynamicConfig, schemaInvalidationKey, fingerprint), Unkeyed (metadata, metadataDep, invalidationKeysDep, storedIntrospection, fetched, fetchedDependencies))
       returnA -< (fetchedInconsistentObjects <> inconsistentObjects, fetchedStoredIntrospections <> storedIntrospections, out2, out3)
 
-    buildCatalogAndSchema = proc ((dynamicConfig, _), Unkeyed (metadata, metadataDep, invalidationKeysDep, storedIntrospection, fetched, fetchedDependencies)) -> do
+    buildCatalogAndSchema = proc ((dynamicConfig, _, _), Unkeyed (metadata, metadataDep, invalidationKeysDep, storedIntrospection, fetched, fetchedDependencies)) -> do
       bindA -< unLogger logger $ UnstructuredLog LevelInfo (SB.fromText "building the catalog and GraphQL schema: their inputs changed")
       (outputs, collectedInfo) <- runWriterA buildAndCollectInfo -< (dynamicConfig, metadataDep, invalidationKeysDep, storedIntrospection, fetched)
       let (inconsistentObjects, unresolvedDependencies, storedIntrospections) = partitionCollectedInfo collectedInfo
@@ -808,7 +827,8 @@ buildSchemaCacheRule logger env disableNativeQueryValidation mSchemaRegistryCont
                         Just (sourceConfig, introspection) -> do
                           let (tableInputs, _, _) = unzip3 $ map mkTableInputs $ InsOrdHashMap.elems $ _smTables sourceMetadata
                           enumValues <- bindA -< fetchSourceEnumValues sourceConfig (_rsTables introspection) tableInputs
-                          returnA -< Just $ AB.mkAnyBackend @b $ FetchedSource sourceConfig introspection enumValues
+                          nativeQueries <- bindA -< validateNativeQueries sourceConfig introspection sourceMetadata
+                          returnA -< Just $ AB.mkAnyBackend @b $ FetchedSource sourceConfig introspection enumValues nativeQueries
                   )
                   -<
                     (exists, (dynamicConfig, invalidationKeys, storedIntrospection))
@@ -828,6 +848,30 @@ buildSchemaCacheRule logger env disableNativeQueryValidation mSchemaRegistryCont
               _fiRemoteSchemas = fetchedRemoteSchemas,
               _fiBackendCache = backendCache
             }
+
+    -- Native queries that can't be validated (e.g. their logical model doesn't
+    -- exist) are left out: 'buildSource' reports those.
+    validateNativeQueries ::
+      forall b m.
+      (BackendMetadata b, MonadIO m, HasCacheStaticConfig m) =>
+      SourceConfig b ->
+      DBObjectsIntrospection b ->
+      SourceMetadata b ->
+      m (HashMap NativeQueryName (Either QErr (InterpolatedQuery NativeQuery.ArgumentName)))
+    validateNativeQueries sourceConfig introspection sourceMetadata = do
+      cacheStaticConfig <- askCacheStaticConfig
+      let logicalModels = _smLogicalModels sourceMetadata <> _rsLogicalModels introspection
+          validate nativeQuery = do
+            let name = _nqmRootFieldName nativeQuery
+            (modelName, fields) <- case _nqmReturns nativeQuery of
+              LMILogicalModelName modelName -> (modelName,) . _lmmFields <$> InsOrdHashMap.lookup modelName logicalModels
+              LMIInlineLogicalModel model -> Just (LogicalModelName (getNativeQueryName name), _ilmmFields model)
+            -- Validation doesn't look at the permissions
+            let logicalModel = LogicalModelInfo modelName fields Nothing mempty
+            Just $ (name,) <$> runExceptT (validateNativeQuery @b disableNativeQueryValidation sourceConfig logicalModel nativeQuery)
+      if _cscAreNativeQueriesEnabled cacheStaticConfig (reify $ backendTag @b)
+        then HashMap.fromList <$> sequence (mapMaybe validate $ InsOrdHashMap.elems $ _smNativeQueries sourceMetadata)
+        else pure mempty
 
     resolveBackendInfo' ::
       forall arr m b.
@@ -1057,10 +1101,12 @@ buildSchemaCacheRule logger env disableNativeQueryValidation mSchemaRegistryCont
         HashMap (TableName b) (EventTriggerInfoMap b),
         DBObjectsIntrospection b,
         PartiallyResolvedRemoteSchemaMap,
-        OrderedRoles
+        OrderedRoles,
+        -- Validated by 'fetchExternalInputs'
+        HashMap NativeQueryName (Either QErr (InterpolatedQuery NativeQuery.ArgumentName))
       )
         `arr` (SourceInfo b)
-    buildSource = proc (dynamicConfig, allSources, sourceMetadata, sourceConfig, tablesRawInfo, eventTriggerInfoMaps, dbObjectsIntrospection, remoteSchemaMap, orderedRoles) -> do
+    buildSource = proc (dynamicConfig, allSources, sourceMetadata, sourceConfig, tablesRawInfo, eventTriggerInfoMaps, dbObjectsIntrospection, remoteSchemaMap, orderedRoles, validatedNativeQueries) -> do
       let DBObjectsIntrospection _dbTables dbFunctions _scalars introspectedLogicalModels = dbObjectsIntrospection
           SourceMetadata sourceName backendSourceKind tables functions nativeQueries storedProcedures logicalModels _ queryTagsConfig sourceCustomization _healthCheckConfig = sourceMetadata
           tablesMetadata = InsOrdHashMap.elems tables
@@ -1283,7 +1329,11 @@ buildSchemaCacheRule logger env disableNativeQueryValidation mSchemaRegistryCont
                           _lmiDescription = _nqmDescription,
                           _lmiPermissions = logicalModelPermissions
                         }
-                nqmCode <- validateNativeQuery @b disableNativeQueryValidation sourceConfig logicalModel preValidationNativeQuery
+                nqmCode <-
+                  maybe
+                    (throw500 "the native query was not validated")
+                    liftEither
+                    (HashMap.lookup _nqmRootFieldName validatedNativeQueries)
 
                 case maybeDependency of
                   Just dependency ->
@@ -1479,7 +1529,7 @@ buildSchemaCacheRule logger env disableNativeQueryValidation mSchemaRegistryCont
                           sourceName = _smName sourceMetadata
                       case AB.unpackAnyBackend @b =<< HashMap.lookup sourceName fetchedSources of
                         Nothing -> returnA -< Nothing
-                        Just (FetchedSource sourceConfig source enumValues) -> do
+                        Just (FetchedSource sourceConfig source enumValues _nativeQueries) -> do
                           let metadataInvalidationKey = Inc.selectD #_ikMetadata invalidationKeys
                               (tableInputs, _, _) = unzip3 $ map mkTableInputs $ InsOrdHashMap.elems $ _smTables sourceMetadata
                               scNamingConvention = _scNamingConvention $ _smCustomization sourceMetadata
@@ -1544,7 +1594,7 @@ buildSchemaCacheRule logger env disableNativeQueryValidation mSchemaRegistryCont
                 AB.dispatchAnyBackendArrow @BackendMetadata @GetAggregationPredicatesDeps
                   ( proc
                       ( partiallyResolvedSource :: PartiallyResolvedSource b,
-                        (dynamicConfig, allResolvedSources, remoteSchemaCtxMap, orderedRoles)
+                        (dynamicConfig, allResolvedSources, remoteSchemaCtxMap, orderedRoles, Unkeyed fetchedSources)
                         )
                     -> do
                       let PartiallyResolvedSource sourceMetadata sourceConfig introspection tablesInfo eventTriggers = partiallyResolvedSource
@@ -1559,7 +1609,8 @@ buildSchemaCacheRule logger env disableNativeQueryValidation mSchemaRegistryCont
                               eventTriggers,
                               introspection,
                               remoteSchemaCtxMap,
-                              orderedRoles
+                              orderedRoles,
+                              maybe mempty _fsNativeQueries $ AB.unpackAnyBackend @b =<< HashMap.lookup (_smName sourceMetadata) fetchedSources
                             )
                       let scalarParsingContext = getter sourceConfig
                           ScalarMap scalarMap = _rsScalars introspection
@@ -1568,7 +1619,7 @@ buildSchemaCacheRule logger env disableNativeQueryValidation mSchemaRegistryCont
                   )
                   -<
                     ( exists,
-                      (dynamicConfig, partiallyResolvedSources, remoteSchemaCtxMap, orderedRoles)
+                      (dynamicConfig, partiallyResolvedSources, remoteSchemaCtxMap, orderedRoles, Unkeyed (_fiSources fetched))
                     )
             )
           |)

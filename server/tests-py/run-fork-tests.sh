@@ -37,6 +37,7 @@ ALL_FORK_TESTS=(
   test_fork_one_of.py
   test_fork_opentelemetry.py
   test_fork_request_body_limit.py
+  test_fork_schema_reuse.py
   test_fork_stored_introspection.py
   test_fork_token_blocklist.py
 )
